@@ -1,0 +1,221 @@
+// Daily ride generator. Pure and deterministic: the same UTC date always gives
+// the same ride, so the client can render it and the server can re-check answers.
+
+export const DAY_ONE = '2026-12-01';
+export const GATE_COUNT = 15;
+export const MAX_ANSWER = 999;
+
+export type Op = '+' | '−' | '×' | '÷';
+export type Difficulty = 1 | 2 | 3 | 4 | 5;
+export type Landmark = { en: string; hi: string };
+
+export type Gate = {
+  index: number;
+  op: Op;
+  a: number;
+  b: number;
+  answer: number;
+  text: string;
+  sign: Landmark;
+  km: number;
+};
+
+export type Ride = {
+  date: string;
+  day: number;
+  difficulty: Difficulty;
+  fog: string;
+  route: Landmark;
+  finish: Landmark;
+  gates: Gate[];
+};
+
+type Route = { name: Landmark; finish: Landmark; stops: Landmark[] };
+
+const ROUTES: Route[] = [
+  {
+    name: { en: 'Ring Road', hi: 'रिंग रोड' },
+    finish: { en: 'SARAI KALE KHAN', hi: 'सराय काले खां' },
+    stops: [
+      { en: 'DHAULA KUAN', hi: 'धौला कुआँ' },
+      { en: 'AIIMS', hi: 'एम्स' },
+      { en: 'MOOLCHAND', hi: 'मूलचंद' },
+      { en: 'LAJPAT NAGAR', hi: 'लाजपत नगर' },
+      { en: 'ASHRAM', hi: 'आश्रम' },
+    ],
+  },
+  {
+    name: { en: 'Kartavya Path at dawn', hi: 'कर्तव्य पथ' },
+    finish: { en: 'INDIA GATE', hi: 'इंडिया गेट' },
+    stops: [
+      { en: 'RASHTRAPATI BHAVAN', hi: 'राष्ट्रपति भवन' },
+      { en: 'VIJAY CHOWK', hi: 'विजय चौक' },
+      { en: 'RAIL BHAWAN', hi: 'रेल भवन' },
+      { en: 'JANPATH', hi: 'जनपथ' },
+      { en: 'C-HEXAGON', hi: 'सी-हेक्सागन' },
+    ],
+  },
+  {
+    name: { en: 'Lodhi Road', hi: 'लोधी रोड' },
+    finish: { en: 'NIZAMUDDIN', hi: 'निज़ामुद्दीन' },
+    stops: [
+      { en: 'JOR BAGH', hi: 'जोर बाग' },
+      { en: 'LODHI GARDEN', hi: 'लोधी गार्डन' },
+      { en: 'KHAN MARKET', hi: 'खान मार्केट' },
+      { en: 'SUNDER NAGAR', hi: 'सुंदर नगर' },
+      { en: "HUMAYUN'S TOMB", hi: 'हुमायूँ का मकबरा' },
+    ],
+  },
+  {
+    name: { en: 'Old Delhi', hi: 'पुरानी दिल्ली' },
+    finish: { en: 'RED FORT', hi: 'लाल किला' },
+    stops: [
+      { en: 'KASHMERE GATE', hi: 'कश्मीरी गेट' },
+      { en: 'DARYAGANJ', hi: 'दरियागंज' },
+      { en: 'JAMA MASJID', hi: 'जामा मस्जिद' },
+      { en: 'CHANDNI CHOWK', hi: 'चांदनी चौक' },
+      { en: 'NETAJI SUBHASH MARG', hi: 'नेताजी सुभाष मार्ग' },
+    ],
+  },
+  {
+    name: { en: 'Aurobindo Marg', hi: 'अरबिंदो मार्ग' },
+    finish: { en: 'QUTUB MINAR', hi: 'कुतुब मीनार' },
+    stops: [
+      { en: 'GREEN PARK', hi: 'ग्रीन पार्क' },
+      { en: 'HAUZ KHAS', hi: 'हौज़ खास' },
+      { en: 'IIT GATE', hi: 'आईआईटी गेट' },
+      { en: 'ADHCHINI', hi: 'अधचीनी' },
+      { en: 'MEHRAULI', hi: 'महरौली' },
+    ],
+  },
+  {
+    name: { en: 'Connaught Place', hi: 'कनॉट प्लेस' },
+    finish: { en: 'RAJIV CHOWK', hi: 'राजीव चौक' },
+    stops: [
+      { en: 'MANDI HOUSE', hi: 'मंडी हाउस' },
+      { en: 'BARAKHAMBA', hi: 'बाराखंभा' },
+      { en: 'JANTAR MANTAR', hi: 'जंतर मंतर' },
+      { en: 'GOLE MARKET', hi: 'गोल मार्केट' },
+      { en: 'JANPATH', hi: 'जनपथ' },
+    ],
+  },
+];
+
+const FOG_NAMES: Record<Difficulty, string> = {
+  1: 'Light haze',
+  2: 'Haze',
+  3: 'Dense fog',
+  4: 'Thick fog',
+  5: 'Kohra',
+};
+
+// Monday easiest, Sunday hardest. getUTCDay: 0 = Sunday.
+const WEEKDAY_DIFFICULTY: Difficulty[] = [5, 1, 2, 2, 3, 3, 4];
+
+const MS_PER_DAY = 86_400_000;
+
+export const utcDateKey = (date: Date): string => date.toISOString().slice(0, 10);
+
+export const dayNumber = (dateKey: string): number =>
+  Math.round((Date.parse(dateKey) - Date.parse(DAY_ONE)) / MS_PER_DAY) + 1;
+
+export const difficultyFor = (dateKey: string): Difficulty =>
+  WEEKDAY_DIFFICULTY[new Date(`${dateKey}T00:00:00Z`).getUTCDay()] ?? 3;
+
+const hash = (text: string): number => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+};
+
+const mulberry32 = (seed: number) => {
+  let s = seed;
+  return (): number => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+type Rand = () => number;
+const randInt = (r: Rand, lo: number, hi: number): number => lo + Math.floor(r() * (hi - lo + 1));
+
+const shuffle = <T>(r: Rand, items: T[]): T[] => {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = randInt(r, 0, i);
+    const a = out[i];
+    const b = out[j];
+    if (a !== undefined && b !== undefined) {
+      out[i] = b;
+      out[j] = a;
+    }
+  }
+  return out;
+};
+
+// level 0..6 grows with the weekday and with progress through the ride
+const makeQuestion = (r: Rand, op: Op, level: number): { a: number; b: number; answer: number } => {
+  switch (op) {
+    case '+': {
+      const a = randInt(r, 5 + 5 * level, 20 + 20 * level);
+      const b = randInt(r, 5 + 5 * level, 20 + 20 * level);
+      return { a, b, answer: a + b };
+    }
+    case '−': {
+      const a = randInt(r, 15 + 10 * level, 40 + 25 * level);
+      const b = randInt(r, 3 + 3 * level, a - 3);
+      return { a, b, answer: a - b };
+    }
+    case '×': {
+      const a = randInt(r, 2 + level, 9 + 3 * level);
+      const b = randInt(r, 2, 9 + level);
+      return { a, b, answer: a * b };
+    }
+    case '÷': {
+      const answer = randInt(r, 2, 9 + 2 * level);
+      const b = randInt(r, 2, 9 + level);
+      return { a: answer * b, b, answer };
+    }
+  }
+};
+
+const OP_MIX: Op[] = ['+', '+', '+', '+', '−', '−', '−', '−', '×', '×', '×', '×', '÷', '÷', '÷'];
+
+export const generateRide = (dateKey: string): Ride => {
+  const r = mulberry32(hash(`fogride:${dateKey}`));
+  const day = dayNumber(dateKey);
+  const difficulty = difficultyFor(dateKey);
+  const route = ROUTES[(((day - 1) % ROUTES.length) + ROUTES.length) % ROUTES.length] ?? ROUTES[0]!;
+  const ops = shuffle(r, OP_MIX);
+  const seen = new Set<string>();
+
+  const gates = ops.map((op, index): Gate => {
+    const level = Math.min(6, difficulty - 1 + Math.floor(index / 5));
+    let q = makeQuestion(r, op, level);
+    let text = `${q.a} ${op} ${q.b}`;
+    for (let tries = 0; seen.has(text) && tries < 20; tries++) {
+      q = makeQuestion(r, op, level);
+      text = `${q.a} ${op} ${q.b}`;
+    }
+    seen.add(text);
+    const stop = route.stops[Math.floor((index * route.stops.length) / GATE_COUNT)] ?? route.finish;
+    return { index, op, a: q.a, b: q.b, answer: q.answer, text, sign: stop, km: GATE_COUNT - index };
+  });
+
+  return {
+    date: dateKey,
+    day,
+    difficulty,
+    fog: FOG_NAMES[difficulty],
+    route: route.name,
+    finish: route.finish,
+    gates,
+  };
+};
+
+export const isCorrect = (gate: Gate, typed: number): boolean => gate.answer === typed;
