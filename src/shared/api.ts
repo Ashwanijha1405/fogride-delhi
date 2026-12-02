@@ -1,3 +1,11 @@
+import type { Ride } from './ride';
+
+export type TodayResponse = {
+  type: 'today';
+  ride: Ride;
+  username: string;
+};
+
 export type InitResponse = {
   type: 'init';
   postId: string;

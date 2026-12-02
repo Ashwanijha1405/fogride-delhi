@@ -4,7 +4,10 @@ import type {
   DecrementResponse,
   IncrementResponse,
   InitResponse,
+  TodayResponse,
 } from '../../shared/api';
+import { generateRide } from '../../shared/ride';
+import { postDate } from '../core/post';
 
 type ErrorResponse = {
   status: 'error';
@@ -12,6 +15,15 @@ type ErrorResponse = {
 };
 
 export const api = new Hono();
+
+api.get('/today', async (c) => {
+  const username = await reddit.getCurrentUsername();
+  return c.json<TodayResponse>({
+    type: 'today',
+    ride: generateRide(postDate()),
+    username: username ?? 'anonymous',
+  });
+});
 
 api.get('/init', async (c) => {
   const { postId } = context;

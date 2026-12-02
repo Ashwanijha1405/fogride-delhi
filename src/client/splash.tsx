@@ -2,10 +2,23 @@ import './index.css';
 
 import { navigateTo } from '@devvit/web/client';
 import { context, requestExpandedMode } from '@devvit/web/client';
-import { StrictMode } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
+import type { TodayResponse } from '../shared/api';
 import { createRoot } from 'react-dom/client';
 
+const useToday = () => {
+  const [today, setToday] = useState<TodayResponse | null>(null);
+  useEffect(() => {
+    fetch('/api/today')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: TodayResponse | null) => setToday(data))
+      .catch((err) => console.error('Failed to load today', err));
+  }, []);
+  return today;
+};
+
 export const Splash = () => {
+  const today = useToday();
   return (
     <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-white dark:bg-gray-900">
       <img
@@ -15,14 +28,15 @@ export const Splash = () => {
       />
       <div className="flex flex-col items-center gap-2">
         <h1 className="text-2xl font-bold text-center text-gray-900 dark:text-white">
-          Hey {context.username ?? 'user'} 👋
+          {today ? `Fog Ride #${today.ride.day}` : 'Fog Ride'}
         </h1>
         <p className="text-base text-center text-gray-600 dark:text-gray-300">
-          Edit{' '}
-          <span className="bg-[#e5ebee] dark:bg-gray-700 px-1 py-0.5 rounded">
-            src/client/splash.tsx
-          </span>{' '}
-          to get started.
+          {today
+            ? `${today.ride.route.en}, ${today.ride.fog.toLowerCase()}. ${today.ride.gates.length} signs to the finish at ${today.ride.finish.en}.`
+            : 'Loading today’s ride…'}
+        </p>
+        <p className="text-sm text-center text-gray-500">
+          Hi {context.username ?? 'rider'}. The real opening screen comes in step 6.
         </p>
       </div>
       <div className="flex items-center justify-center mt-5">
