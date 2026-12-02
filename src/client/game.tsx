@@ -6,7 +6,8 @@ import '@fontsource/overpass/900.css';
 import '@fontsource/mukta/400.css';
 import '@fontsource/mukta/600.css';
 
-import { StrictMode, useCallback, useEffect, useReducer, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { FogRoad } from './scene/road';
 import { createRoot } from 'react-dom/client';
 import type { TodayResponse } from '../shared/api';
 import { GATE_COUNT, type Ride } from '../shared/ride';
@@ -43,9 +44,7 @@ const FLASH_TEXT: Record<'right' | 'wrong' | 'miss', string> = {
 
 const Riding = ({ ride, state, dispatch }: { ride: Ride; state: RideState; dispatch: (a: RideAction) => void }) => {
   const gate = ride.gates[state.gate];
-  const approach = Math.min(1, (state.now - state.gateStartedAt) / GATE_TIME_MS);
   const recent = state.last && state.now - state.last.at < 700 ? state.last.kind : null;
-  const fog = 1 - ((state.speed - SPEED.min) / (SPEED.max - SPEED.min)) * 0.7;
 
   const press = useCallback(
     (key: string) => {
@@ -70,29 +69,13 @@ const Riding = ({ ride, state, dispatch }: { ride: Ride; state: RideState; dispa
   if (!gate) return null;
   return (
     <>
-      <div className="fr-fog" style={{ opacity: fog }} />
       <div className="fr-hud">
         <Lanes results={state.results} current={state.gate} />
         <span className="fr-clock">{clock(state.now - state.startedAt)}</span>
       </div>
-      <div className="fr-road">
-        <div
-          className={`fr-sign ${recent === 'wrong' ? 'wrong' : ''} ${recent === 'right' ? 'right' : ''}`}
-          style={{ transform: `scale(${0.62 + approach * 0.5})`, filter: `blur(${(1 - approach) * fog * 2.5}px)` }}
-        >
-          <div className="fr-sign-in">
-            <div className="fr-sign-row">
-              <span className="fr-hi">{gate.sign.hi}</span>
-              <span className="fr-en">{gate.sign.en}</span>
-              <span className="fr-km">{gate.km} KM</span>
-            </div>
-            <div className="fr-q">
-              <b>{gate.text}</b>
-              <span className="fr-ans" aria-live="polite">{state.typed}</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      <p className="fr-sr" aria-live="polite">
+        {gate.text} = {state.typed}
+      </p>
       <div className="fr-speed">
         <b>{state.speed}</b>
         <small>KM/H</small>
@@ -184,8 +167,72 @@ const RideSession = ({ ride, onAgain }: { ride: Ride; onAgain: () => void }) => 
     return () => window.clearInterval(id);
   }, [state.phase]);
 
-  if (state.phase === 'done') return <Finish ride={ride} state={state} onAgain={onAgain} />;
-  return <Riding ride={ride} state={state} dispatch={dispatch} />;
+  return (
+    <>
+      <RoadView ride={ride} state={state} />
+      {state.phase === 'done' ? (
+        <Finish ride={ride} state={state} onAgain={onAgain} />
+      ) : (
+        <Riding ride={ride} state={state} dispatch={dispatch} />
+      )}
+    </>
+  );
+};
+
+const FOG_SCALE = [0.75, 0.75, 0.9, 1, 1.12, 1.25];
+
+// Bridges React state into the three.js scene.
+const RoadView = ({ ride, state }: { ride: Ride; state: RideState }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const roadRef = useRef<FogRoad | null>(null);
+  const shownGate = useRef(0);
+  const shownWrongAt = useRef(0);
+  const [fontsReady, setFontsReady] = useState(false);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const road = new FogRoad(canvas);
+    roadRef.current = road;
+    void Promise.all([
+      document.fonts.load('900 196px Overpass'),
+      document.fonts.load('800 50px Overpass'),
+      document.fonts.load('600 62px Mukta', 'इंडिया'),
+    ]).finally(() => setFontsReady(true));
+    return () => {
+      road.dispose();
+      roadRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const road = roadRef.current;
+    if (!road) return;
+    if (state.gate !== shownGate.current) {
+      const passed = ride.gates[shownGate.current];
+      if (passed) road.passSign({ gate: passed, typed: '', result: state.results[shownGate.current] === 'right' ? 'right' : null });
+      shownGate.current = state.gate;
+    }
+    const gate = ride.gates[state.gate];
+    if (gate) road.setSign({ gate, typed: state.typed, result: null });
+  }, [ride, state.gate, state.typed, state.results, fontsReady]);
+
+  useEffect(() => {
+    const road = roadRef.current;
+    if (!road || !state.last || state.last.kind !== 'wrong' || state.last.at === shownWrongAt.current) return;
+    shownWrongAt.current = state.last.at;
+    road.shake();
+  }, [state.last]);
+
+  useEffect(() => {
+    roadRef.current?.setSpeed(state.speed, SPEED.min, SPEED.max, FOG_SCALE[ride.difficulty] ?? 1);
+  }, [state.speed, ride.difficulty]);
+
+  useEffect(() => {
+    roadRef.current?.setApproach(state.phase === 'done' ? 0 : (state.now - state.gateStartedAt) / GATE_TIME_MS);
+  }, [state.now, state.gateStartedAt, state.phase]);
+
+  return <canvas ref={canvasRef} className="fr-canvas" aria-hidden="true" />;
 };
 
 createRoot(document.getElementById('root')!).render(

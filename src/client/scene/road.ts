@@ -1,0 +1,460 @@
+// The 3D night road, ported from design/mvp-design-locked.html.
+// One instance per ride screen. React pushes state in; the scene animates itself.
+import * as THREE from 'three';
+import type { Gate } from '../../shared/ride';
+
+export type SignState = { gate: Gate; typed: string; result: 'right' | 'wrong' | null };
+
+const rng = (seed: number) => {
+  let s = seed;
+  return (): number => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const makeCanvas = (w: number, h: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void) => {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  if (g) draw(g, w, h);
+  return c;
+};
+
+const roundRect = (g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) => {
+  g.beginPath();
+  g.roundRect(x, y, w, h, r);
+};
+
+const srgb = <T extends THREE.Texture>(t: T): T => {
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+};
+
+const drawSign = (g: CanvasRenderingContext2D, w: number, h: number, s: SignState | null) => {
+  g.clearRect(0, 0, w, h);
+  roundRect(g, 0, 0, w, h, 34);
+  g.fillStyle = '#0A6B47';
+  g.fill();
+  roundRect(g, 18, 18, w - 36, h - 36, 24);
+  g.lineWidth = 8;
+  g.strokeStyle = '#F2F4EE';
+  g.stroke();
+  if (!s) return;
+  g.fillStyle = '#F2F4EE';
+  g.textBaseline = 'alphabetic';
+  g.font = '600 62px Mukta, "Nirmala UI", sans-serif';
+  g.textAlign = 'left';
+  g.fillText(s.gate.sign.hi, 56, 124, 330);
+  g.font = '800 50px Overpass, Arial, sans-serif';
+  g.textAlign = 'center';
+  g.fillText(s.gate.sign.en, 610, 120, 400);
+  g.textAlign = 'right';
+  g.fillText(`${s.gate.km} KM`, 970, 120);
+  g.fillRect(18, 160, w - 36, 8);
+  g.textAlign = 'center';
+  g.font = '900 196px Overpass, Arial, sans-serif';
+  g.fillText(s.gate.text, w / 2, 370, w - 80);
+  g.font = '800 104px Overpass, Arial, sans-serif';
+  g.fillStyle = s.result === 'right' ? '#E3B93C' : '#F2F4EE';
+  g.fillText(s.result === 'right' ? String(s.gate.answer) : s.typed, w / 2, 494);
+  g.fillStyle = 'rgba(242,244,238,.5)';
+  for (let x = w / 2 - 130; x < w / 2 + 130; x += 26) g.fillRect(x, 512, 14, 5);
+  const sheen = g.createLinearGradient(0, 0, w, h);
+  sheen.addColorStop(0, 'rgba(255,240,200,.16)');
+  sheen.addColorStop(0.5, 'rgba(255,240,200,0)');
+  roundRect(g, 0, 0, w, h, 34);
+  g.fillStyle = sheen;
+  g.fill();
+};
+
+const SIGN_NEAR = -11;
+const SIGN_FAR = -50;
+const ROAD_LEN = 320;
+const TILE = 24;
+const LAMP_SPACING = 22;
+const LAMPS_PER_SIDE = 13;
+const TREE_SPACING = 9.5;
+const TREES_PER_SIDE = 30;
+const KEYPAD_PX = 250;
+
+type Sign = { group: THREE.Group; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; mat: THREE.MeshBasicMaterial };
+
+export class FogRoad {
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(62, 1, 0.1, 600);
+  private fog: THREE.FogExp2;
+  private roadMap: THREE.CanvasTexture;
+  private roughMap: THREE.CanvasTexture;
+  private kerbs: THREE.Texture[] = [];
+  private lamps: { group: THREE.Group; glow: THREE.Sprite; coneMat: THREE.MeshBasicMaterial; i: number; side: number }[] = [];
+  private lights: THREE.PointLight[] = [];
+  private trees: { group: THREE.Group; i: number; off: number }[] = [];
+  private sign: Sign;
+  private passing: Sign;
+  private passingZ = 0;
+  private passingOn = false;
+  private scroll = 0;
+  private speed = 11;
+  private density = 0.04;
+  private targetDensity = 0.04;
+  private approach = 0;
+  private shakeUntil = 0;
+  private raf = 0;
+  private last = performance.now();
+  private resizeObs: ResizeObserver;
+  private disposed = false;
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+
+    const fogColor = new THREE.Color(0x3d3a33);
+    this.fog = new THREE.FogExp2(fogColor, this.density);
+    this.scene.fog = this.fog;
+    const sky = new THREE.CanvasTexture(
+      makeCanvas(4, 256, (g) => {
+        const l = g.createLinearGradient(0, 0, 0, 256);
+        l.addColorStop(0, '#0d1112');
+        l.addColorStop(0.5, `#${fogColor.getHexString()}`);
+        l.addColorStop(1, `#${fogColor.getHexString()}`);
+        g.fillStyle = l;
+        g.fillRect(0, 0, 4, 256);
+      })
+    );
+    this.scene.background = srgb(sky);
+
+    this.camera.position.set(0, 1.45, 0);
+    this.camera.lookAt(0, 1.45, -20);
+
+    this.scene.add(new THREE.HemisphereLight(0x6b6455, 0x111111, 0.35 * Math.PI));
+    const head = new THREE.SpotLight(0xfff1d6, 40, 60, 0.45, 0.65, 1);
+    head.position.set(0, 1.1, 0.5);
+    head.target.position.set(0, 0, -24);
+    this.scene.add(head, head.target);
+
+    const { roadMap, roughMap } = this.buildRoad();
+    this.roadMap = roadMap;
+    this.roughMap = roughMap;
+    this.buildLamps();
+    this.buildTrees();
+    this.sign = this.buildGantry();
+    this.passing = this.buildGantry();
+    this.passing.group.visible = false;
+
+    this.resizeObs = new ResizeObserver(() => this.resize());
+    this.resizeObs.observe(canvas);
+    this.resize();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private buildRoad() {
+    const roadCanvas = makeCanvas(256, 512, (g, w, h) => {
+      g.fillStyle = '#2c2c2a';
+      g.fillRect(0, 0, w, h);
+      const r = rng(3);
+      for (let i = 0; i < 9000; i++) {
+        const v = (30 + r() * 40) | 0;
+        g.fillStyle = `rgba(${v},${v},${v - 3},${0.5 + r() * 0.5})`;
+        g.fillRect(r() * w, r() * h, 1 + r() * 2, 1 + r() * 2);
+      }
+      g.fillStyle = 'rgba(235,235,225,.85)';
+      g.fillRect(8, 0, 6, h);
+      g.fillRect(w - 14, 0, 6, h);
+      g.fillRect(w / 3 - 3, 0, 5, h * 0.4);
+      g.fillRect((2 * w) / 3 - 2, 0, 5, h * 0.4);
+    });
+    const roughCanvas = makeCanvas(256, 512, (g, w, h) => {
+      g.fillStyle = '#9a9a9a';
+      g.fillRect(0, 0, w, h);
+      g.filter = 'blur(10px)';
+      const r = rng(9);
+      for (let i = 0; i < 14; i++) {
+        g.fillStyle = '#262626';
+        g.beginPath();
+        g.ellipse(r() * w, r() * h, 18 + r() * 40, 30 + r() * 80, 0, 0, Math.PI * 2);
+        g.fill();
+      }
+    });
+    const roadMap = srgb(new THREE.CanvasTexture(roadCanvas));
+    const roughMap = new THREE.CanvasTexture(roughCanvas);
+    for (const t of [roadMap, roughMap]) {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(1, ROAD_LEN / TILE);
+      t.anisotropy = 8;
+    }
+    const road = new THREE.Mesh(
+      new THREE.PlaneGeometry(12, ROAD_LEN),
+      new THREE.MeshStandardMaterial({ map: roadMap, roughnessMap: roughMap, roughness: 1, metalness: 0.05 })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.z = -ROAD_LEN / 2 + 6;
+    this.scene.add(road);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(220, ROAD_LEN),
+      new THREE.MeshStandardMaterial({ color: 0x1b1d19, roughness: 1 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(0, -0.03, -ROAD_LEN / 2 + 6);
+    this.scene.add(ground);
+
+    const kerbTex = (a: string, b: string) => {
+      const t = srgb(
+        new THREE.CanvasTexture(
+          makeCanvas(64, 8, (g) => {
+            g.fillStyle = a;
+            g.fillRect(0, 0, 32, 8);
+            g.fillStyle = b;
+            g.fillRect(32, 0, 32, 8);
+          })
+        )
+      );
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(ROAD_LEN / 1.6, 1);
+      return t;
+    };
+    for (const [x, tex] of [
+      [-6.15, kerbTex('#dcdcd2', '#151515')],
+      [6.15, kerbTex('#d4ab2e', '#151515')],
+    ] as const) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.28, ROAD_LEN), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.8 }));
+      m.position.set(x, 0.14, -ROAD_LEN / 2 + 6);
+      this.scene.add(m);
+      this.kerbs.push(tex);
+    }
+    return { roadMap, roughMap };
+  }
+
+  private glowTexture = new THREE.CanvasTexture(
+    makeCanvas(128, 128, (g) => {
+      const r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      r.addColorStop(0, 'rgba(255,230,190,1)');
+      r.addColorStop(0.12, 'rgba(255,190,110,.65)');
+      r.addColorStop(0.4, 'rgba(242,150,60,.18)');
+      r.addColorStop(1, 'rgba(242,150,60,0)');
+      g.fillStyle = r;
+      g.fillRect(0, 0, 128, 128);
+    })
+  );
+
+  private poleMat = new THREE.MeshStandardMaterial({ color: 0x23272a, roughness: 0.7 });
+
+  private buildLamps() {
+    const cone = new THREE.CanvasTexture(
+      makeCanvas(8, 128, (g) => {
+        const l = g.createLinearGradient(0, 0, 0, 128);
+        l.addColorStop(0, 'rgba(255,255,255,1)');
+        l.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = l;
+        g.fillRect(0, 0, 8, 128);
+      })
+    );
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < LAMPS_PER_SIDE; i++) {
+        const group = new THREE.Group();
+        group.position.x = side * 7.2;
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 8, 6), this.poleMat);
+        pole.position.y = 4;
+        const arm = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.08, 0.08), this.poleMat);
+        arm.position.set(-side * 1.1, 8, 0);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.12, 0.26), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }));
+        head.position.set(-side * 2.1, 7.92, 0);
+        const glow = new THREE.Sprite(
+          new THREE.SpriteMaterial({ map: this.glowTexture, color: 0xffb060, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false })
+        );
+        glow.position.copy(head.position);
+        glow.scale.set(7, 7, 1);
+        const coneMat = new THREE.MeshBasicMaterial({ color: 0xffa040, alphaMap: cone, transparent: true, opacity: 0.05, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+        const beam = new THREE.Mesh(new THREE.ConeGeometry(2.8, 7.8, 24, 1, true), coneMat);
+        beam.position.set(-side * 2.1, 7.9 - 3.9, 0);
+        group.add(pole, arm, head, glow, beam);
+        this.scene.add(group);
+        this.lamps.push({ group, glow, coneMat, i, side });
+      }
+    }
+    for (let k = 0; k < 6; k++) {
+      const l = new THREE.PointLight(0xff9a3c, 30, 30, 1.3);
+      this.scene.add(l);
+      this.lights.push(l);
+    }
+  }
+
+  private buildTrees() {
+    const trunkTex = srgb(
+      new THREE.CanvasTexture(
+        makeCanvas(8, 64, (g) => {
+          g.fillStyle = '#3a2d24';
+          g.fillRect(0, 0, 8, 64);
+          g.fillStyle = '#e9e5da';
+          g.fillRect(0, 40, 8, 12);
+          g.fillStyle = '#b8322a';
+          g.fillRect(0, 52, 8, 12);
+        })
+      )
+    );
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x1d241a, roughness: 1, flatShading: true });
+    const trunkMat = new THREE.MeshStandardMaterial({ map: trunkTex, roughness: 1 });
+    const r = rng(21);
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < TREES_PER_SIDE; i++) {
+        const group = new THREE.Group();
+        group.position.x = side * (10.5 + r() * 5);
+        const h = 3 + r() * 2;
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.26, h, 6), trunkMat);
+        trunk.position.y = h / 2;
+        group.add(trunk);
+        for (let k = 0; k < 5; k++) {
+          const blob = new THREE.Mesh(new THREE.IcosahedronGeometry(1.4 + r() * 1.3, 0), leafMat);
+          blob.position.set((r() - 0.5) * 3, h + 0.6 + r() * 2, (r() - 0.5) * 3);
+          group.add(blob);
+        }
+        this.scene.add(group);
+        this.trees.push({ group, i, off: r() * TREE_SPACING });
+      }
+    }
+  }
+
+  private buildGantry(): Sign {
+    const canvas = makeCanvas(1024, 560, (g, w, h) => drawSign(g, w, h, null));
+    const tex = srgb(new THREE.CanvasTexture(canvas));
+    tex.anisotropy = 8;
+    const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true });
+    const group = new THREE.Group();
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 3.06), mat);
+    face.position.set(0, 4.2, 0.06);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(5.7, 3.12, 0.1), this.poleMat);
+    back.position.y = 4.2;
+    group.add(face, back);
+    for (const x of [-4.2, 4.2]) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 6, 8), this.poleMat);
+      p.position.set(x, 3, 0);
+      group.add(p);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.22, 0.22), this.poleMat);
+    beam.position.set(0, 5.85, -0.1);
+    group.add(beam);
+    group.position.z = SIGN_FAR;
+    this.scene.add(group);
+    return { group, canvas, tex, mat };
+  }
+
+  private paint(sign: Sign, s: SignState | null) {
+    const g = sign.canvas.getContext('2d');
+    if (!g) return;
+    drawSign(g, sign.canvas.width, sign.canvas.height, s);
+    sign.tex.needsUpdate = true;
+  }
+
+  // ---- inputs from React ----
+
+  setSign(s: SignState) {
+    this.paint(this.sign, s);
+  }
+
+  // The current sign was answered or missed: fly a copy of it past the rider.
+  passSign(s: SignState) {
+    this.paint(this.passing, s);
+    this.passingZ = this.sign.group.position.z;
+    this.passingOn = true;
+    this.passing.group.visible = true;
+    this.passing.mat.opacity = 1;
+  }
+
+  shake() {
+    this.shakeUntil = performance.now() + 320;
+  }
+
+  setApproach(p: number) {
+    this.approach = Math.max(0, Math.min(1, p));
+  }
+
+  // speed in km/h; fogScale 0.75..1.25 from the day's difficulty
+  setSpeed(kmh: number, minKmh: number, maxKmh: number, fogScale: number) {
+    this.speed = kmh / 3.6;
+    const t = (kmh - minKmh) / (maxKmh - minKmh);
+    this.targetDensity = (0.062 - t * 0.04) * fogScale;
+  }
+
+  dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.raf);
+    this.resizeObs.disconnect();
+    this.renderer.dispose();
+  }
+
+  // ---- loop ----
+
+  private resize() {
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h, false);
+    // lens shift so the horizon sits in the middle of the area above the keypad
+    const horizon = (h - KEYPAD_PX) * 0.5;
+    const shift = Math.max(0, h - 2 * horizon);
+    this.camera.aspect = w / (h + shift);
+    this.camera.setViewOffset(w, h + shift, 0, shift, w, h);
+    this.camera.updateProjectionMatrix();
+  }
+
+  private frame = (now: number) => {
+    if (this.disposed) return;
+    const dt = Math.min((now - this.last) / 1000, 0.05);
+    this.last = now;
+    this.scroll += this.speed * dt;
+    this.density += (this.targetDensity - this.density) * Math.min(1, dt * 2);
+    this.fog.density = this.density;
+
+    this.roadMap.offset.y = (this.scroll / TILE) % 1;
+    this.roughMap.offset.y = this.roadMap.offset.y;
+    for (const k of this.kerbs) k.offset.x = -(this.scroll / 1.6) % 1;
+
+    const cycle = LAMPS_PER_SIDE * LAMP_SPACING;
+    const heads: { p: THREE.Vector3; d: number }[] = [];
+    for (const L of this.lamps) {
+      const z = 6 - ((((L.i * LAMP_SPACING + (L.side > 0 ? LAMP_SPACING / 2 : 0) - this.scroll) % cycle) + cycle) % cycle);
+      L.group.position.z = z;
+      const vis = Math.exp(-this.density * Math.max(0, -z) * 0.55);
+      L.glow.material.opacity = vis;
+      L.coneMat.opacity = 0.05 * vis;
+      heads.push({ p: new THREE.Vector3(L.side * 5.1, 7.8, z), d: Math.abs(z + 6) });
+    }
+    heads.sort((a, b) => a.d - b.d);
+    this.lights.forEach((l, k) => {
+      const h = heads[k];
+      if (h) l.position.copy(h.p);
+    });
+
+    const treeCycle = TREES_PER_SIDE * TREE_SPACING;
+    for (const T of this.trees) {
+      T.group.position.z = 6 - ((((T.i * TREE_SPACING + T.off - this.scroll) % treeCycle) + treeCycle) % treeCycle);
+    }
+
+    // current sign slides in from the fog as its timer runs
+    const eased = 1 - Math.pow(1 - this.approach, 1.6);
+    this.sign.group.position.z = SIGN_FAR + (SIGN_NEAR - SIGN_FAR) * eased;
+    this.sign.group.position.x = now < this.shakeUntil ? Math.sin(now / 18) * 0.25 : 0;
+
+    if (this.passingOn) {
+      this.passingZ += (this.speed * 2.2 + 8) * dt;
+      this.passing.group.position.z = this.passingZ;
+      this.passing.mat.opacity = Math.max(0, 1 - (this.passingZ - SIGN_NEAR) / 14);
+      if (this.passingZ > 4) {
+        this.passingOn = false;
+        this.passing.group.visible = false;
+      }
+    }
+
+    this.camera.position.y = 1.45 + Math.sin(now / 110) * 0.012 * (this.speed / 11);
+    this.renderer.render(this.scene, this.camera);
+    this.raf = requestAnimationFrame(this.frame);
+  };
+}
