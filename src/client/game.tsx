@@ -12,7 +12,7 @@ import { FogRoad } from './scene/road';
 import { saveMode, savedMode, type Mode } from './mode';
 import { createRoot } from 'react-dom/client';
 import { ghostProgress, racePosition, riderProgress, type Ghost } from '../shared/ghosts';
-import type { Board, ScoreRequest, ScoreResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
+import type { Board, ScoreRequest, ScoreResponse, ShareResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
 import { GATE_COUNT, type Ride } from '../shared/ride';
 import {
   GATE_TIME_MS,
@@ -243,6 +243,26 @@ const Start = ({ today, onStart }: { today: TodayResponse; onStart: () => void }
   );
 };
 
+// Posts the rider's result as a comment from their account. Only on tap.
+const ShareButton = () => {
+  const [state, setState] = useState<'idle' | 'sending' | 'done' | string>('idle');
+  const share = () => {
+    setState('sending');
+    getJson<ShareResponse>('/api/share', { method: 'POST' })
+      .then((r) => setState(r.ok ? 'done' : (r.reason ?? 'failed')))
+      .catch(() => setState("couldn't reach Reddit"));
+  };
+  if (state === 'done') return <p className="fr-note">Shared in the comments ✓</p>;
+  return (
+    <>
+      <button type="button" className="fr-btn" onClick={share} disabled={state === 'sending'}>
+        {state === 'sending' ? 'Sharing…' : 'Share in comments'}
+      </button>
+      {state !== 'idle' && state !== 'sending' && <p className="fr-note">Not shared: {state}.</p>}
+    </>
+  );
+};
+
 type Submit = { status: 'practice' } | { status: 'sending' } | { status: 'done'; res: ScoreResponse } | { status: 'failed' };
 
 const Finish = ({ state, submit, onAgain }: { state: RideState; submit: Submit; onAgain: () => void }) => {
@@ -267,6 +287,7 @@ const Finish = ({ state, submit, onAgain }: { state: RideState; submit: Submit; 
       {res && !res.ranked && <p className="fr-note">Not ranked: {res.reason}.</p>}
       {res && <BoardList board={res.board} />}
       {res?.ranked && <Streak days={res.streak} />}
+      {res?.ranked && <ShareButton />}
       <button type="button" className="fr-btn quiet" onClick={onAgain}>Practice ride</button>
     </div>
   );

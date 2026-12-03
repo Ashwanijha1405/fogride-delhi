@@ -20,8 +20,8 @@
   "menu": {
     "items": [
       {
-        "label": "Create a new post",
-        "description": "fogride-delhi",
+        "label": "Post today's Fog Ride",
+        "description": "Creates the daily ride post",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/post-create"
@@ -47,5 +47,12 @@
   },
   "dev": {
     "subreddit": "fogride_delhi_dev"
+  },
+  "permissions": {
+    "reddit": {
+      "asUser": [
+        "SUBMIT_COMMENT"
+      ]
+    }
   }
 }

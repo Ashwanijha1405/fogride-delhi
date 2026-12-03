@@ -39,3 +39,5 @@ export type ScoreRequest = { log: InputLog };
 export type ScoreResponse =
   | { type: 'score'; ranked: true; mine: RunSummary; board: Board; streak: number }
   | { type: 'score'; ranked: false; reason: string; board: Board };
+
+export type ShareResponse = { type: 'share'; ok: boolean; text: string; reason?: string };

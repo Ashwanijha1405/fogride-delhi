@@ -1,4 +1,4 @@
-import { redis } from '@devvit/web/server';
+import { context, reddit, redis } from '@devvit/web/server';
 import type { Board, RunSummary, ScoreResponse } from '../../shared/api';
 import { checkRun } from '../../shared/check';
 import { paceBike, spreadPick, type Ghost } from '../../shared/ghosts';
@@ -172,4 +172,38 @@ export const getGhosts = async (
       })
     : [paceBike(ride).splits];
   return { ghosts, field: fieldRuns, fieldTotal: Math.max(1, all.length) };
+};
+
+const ordinal = (n: number) => {
+  const tail = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${tail}`;
+};
+
+// The comment text is built here from the checked run, never taken from the client.
+export const shareText = async (date: string, user: string, ride: Ride): Promise<string | null> => {
+  const [mine, board, streak] = await Promise.all([getMine(date, user), getBoard(date, user), getStreak(user)]);
+  if (!mine || !board.me) return null;
+  const lanes = mine.results.map((r) => (r === 'right' ? '🟨' : '🟥')).join('');
+  const fire = streak > 1 ? ` · 🔥${streak}` : '';
+  return `Fog Ride #${ride.day} · ${ride.route.en}
+
+🏍️ ${(mine.ms / 1000).toFixed(1)} s · ${ordinal(board.me.rank)} of ${board.total}${fire}
+
+${lanes}`;
+};
+
+export const shareRun = async (date: string, user: string, ride: Ride) => {
+  const text = await shareText(date, user, ride);
+  if (!text) return { ok: false, text: '', reason: 'no ranked ride to share' };
+  const postId = context.postId;
+  if (!postId) return { ok: false, text, reason: 'no post' };
+  if ((await redis.hSetNX(`shared:${date}`, user, '1')) !== 1) return { ok: false, text, reason: 'already shared today' };
+  try {
+    await reddit.submitComment({ id: postId, text, runAs: 'USER' });
+    return { ok: true, text };
+  } catch (err) {
+    await redis.hDel(`shared:${date}`, [user]);
+    console.error('share failed', err);
+    return { ok: false, text, reason: 'Reddit refused the comment' };
+  }
 };

@@ -1,9 +1,9 @@
 import { Hono } from 'hono';
 import { reddit } from '@devvit/web/server';
-import type { ScoreRequest, ScoreResponse, StartResponse, TodayResponse } from '../../shared/api';
+import type { ScoreRequest, ScoreResponse, ShareResponse, StartResponse, TodayResponse } from '../../shared/api';
 import { generateRide } from '../../shared/ride';
 import { postDate } from '../core/post';
-import { getBoard, getGhosts, getMine, getStreak, hasAttempt, startAttempt, submitRun } from '../core/runs';
+import { getBoard, getGhosts, getMine, getStreak, hasAttempt, shareRun, startAttempt, submitRun } from '../core/runs';
 
 export const api = new Hono();
 
@@ -43,4 +43,12 @@ api.post('/score', async (c) => {
   }
   const body = await c.req.json<Partial<ScoreRequest>>().catch(() => ({}) as Partial<ScoreRequest>);
   return c.json<ScoreResponse>(await submitRun(date, user, generateRide(date), body.log));
+});
+
+// Explicit opt-in: only called when the rider taps "Share in comments".
+api.post('/share', async (c) => {
+  const user = await reddit.getCurrentUsername();
+  if (!user) return c.json<ShareResponse>({ type: 'share', ok: false, text: '', reason: 'not logged in' });
+  const date = postDate();
+  return c.json<ShareResponse>({ type: 'share', ...(await shareRun(date, user, generateRide(date))) });
 });
