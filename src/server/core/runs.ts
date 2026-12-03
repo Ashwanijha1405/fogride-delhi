@@ -1,8 +1,13 @@
 import { redis } from '@devvit/web/server';
 import type { Board, RunSummary, ScoreResponse } from '../../shared/api';
 import { checkRun } from '../../shared/check';
+import { paceBike, spreadPick, type Ghost } from '../../shared/ghosts';
 import { utcDateKey, type Ride } from '../../shared/ride';
-import { finalTimeMs, rightCount, type GateResult } from '../../shared/rideState';
+import {
+  finalTimeMs,
+  rightCount,
+  type GateResult,
+} from '../../shared/rideState';
 
 // Redis layout, all per ride date (YYYY-MM-DD):
 //   att:{date}    hash  user -> server ms when their ranked ride started (one per day)
@@ -16,7 +21,13 @@ const key = {
   streak: (user: string) => `streak:${user}`,
 };
 
-type StoredRun = { ms: number; right: number; wrongs: number; res: string; s: number[] };
+type StoredRun = {
+  ms: number;
+  right: number;
+  wrongs: number;
+  res: string;
+  s: number[];
+};
 
 const toSummary = (r: StoredRun): RunSummary => ({
   ms: r.ms,
@@ -25,9 +36,15 @@ const toSummary = (r: StoredRun): RunSummary => ({
   results: [...r.res].map((c): GateResult => (c === 'r' ? 'right' : 'miss')),
 });
 
-const prevDay = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+const prevDay = (date: string) =>
+  new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000)
+    .toISOString()
+    .slice(0, 10);
 
-export const getBoard = async (date: string, user: string | null): Promise<Board> => {
+export const getBoard = async (
+  date: string,
+  user: string | null
+): Promise<Board> => {
   const [top, total, myMs, myRank] = await Promise.all([
     redis.zRange(key.lb(date), 0, 9, { by: 'rank' }),
     redis.zCard(key.lb(date)),
@@ -37,11 +54,17 @@ export const getBoard = async (date: string, user: string | null): Promise<Board
   return {
     top: top.map((m, i) => ({ rank: i + 1, name: m.member, ms: m.score })),
     total,
-    me: user && myMs !== undefined && myRank !== undefined ? { rank: myRank + 1, name: user, ms: myMs } : null,
+    me:
+      user && myMs !== undefined && myRank !== undefined
+        ? { rank: myRank + 1, name: user, ms: myMs }
+        : null,
   };
 };
 
-export const getMine = async (date: string, user: string): Promise<RunSummary | null> => {
+export const getMine = async (
+  date: string,
+  user: string
+): Promise<RunSummary | null> => {
   const raw = await redis.hGet(key.runs(date), user);
   return raw ? toSummary(JSON.parse(raw) as StoredRun) : null;
 };
@@ -53,7 +76,9 @@ export const hasAttempt = async (date: string, user: string) =>
 export const getStreak = async (user: string): Promise<number> => {
   const s = await redis.hGetAll(key.streak(user));
   const today = utcDateKey(new Date());
-  return s.last === today || s.last === prevDay(today) ? Number(s.count ?? 0) : 0;
+  return s.last === today || s.last === prevDay(today)
+    ? Number(s.count ?? 0)
+    : 0;
 };
 
 // Claims the day's one ranked ride. False if it was already used.
@@ -68,7 +93,12 @@ const bumpStreak = async (date: string, user: string) => {
   await redis.hSet(key.streak(user), { last: date, count: String(count) });
 };
 
-export const submitRun = async (date: string, user: string, ride: Ride, log: unknown): Promise<ScoreResponse> => {
+export const submitRun = async (
+  date: string,
+  user: string,
+  ride: Ride,
+  log: unknown
+): Promise<ScoreResponse> => {
   const notRanked = async (reason: string): Promise<ScoreResponse> => ({
     type: 'score',
     ranked: false,
@@ -94,7 +124,8 @@ export const submitRun = async (date: string, user: string, ride: Ride, log: unk
     s: st.splits.map(Math.round),
   };
   // hSetNX is the guard: a second submit of the same day changes nothing.
-  if ((await redis.hSetNX(key.runs(date), user, JSON.stringify(run))) !== 1) return notRanked('already ranked today');
+  if ((await redis.hSetNX(key.runs(date), user, JSON.stringify(run))) !== 1)
+    return notRanked('already ranked today');
   await redis.zAdd(key.lb(date), { member: user, score: run.ms });
   await bumpStreak(date, user);
 
@@ -105,4 +136,40 @@ export const submitRun = async (date: string, user: string, ride: Ride, log: unk
     board: await getBoard(date, user),
     streak: await getStreak(user),
   };
+};
+
+const SHOWN_GHOSTS = 3;
+const FIELD_SIZE = 40;
+
+// Everyone else's runs for the day: three to ride beside you, and a sample for your live position.
+export const getGhosts = async (
+  date: string,
+  user: string | null,
+  ride: Ride
+) => {
+  const all = (await redis.zRange(key.lb(date), 0, -1, { by: 'rank' }))
+    .map((m) => m.member)
+    .filter((m) => m !== user);
+  const shown = spreadPick(all, SHOWN_GHOSTS);
+  const field = spreadPick(all, FIELD_SIZE);
+  const names = [...new Set([...shown, ...field])];
+  const raw = names.length ? await redis.hMGet(key.runs(date), names) : [];
+  const splits = new Map<string, number[]>();
+  names.forEach((name, i) => {
+    const r = raw[i];
+    if (r) splits.set(name, (JSON.parse(r) as StoredRun).s);
+  });
+  const ghosts: Ghost[] = shown.flatMap((name) => {
+    const s = splits.get(name);
+    return s ? [{ name, splits: s }] : [];
+  });
+  if (ghosts.length < SHOWN_GHOSTS) ghosts.push(paceBike(ride));
+  // Before anyone has ridden, the pace bike is the whole field.
+  const fieldRuns = all.length
+    ? field.flatMap((name) => {
+        const s = splits.get(name);
+        return s ? [s] : [];
+      })
+    : [paceBike(ride).splits];
+  return { ghosts, field: fieldRuns, fieldTotal: Math.max(1, all.length) };
 };

@@ -1,3 +1,4 @@
+import type { Ghost } from './ghosts';
 import type { Ride } from './ride';
 import type { GateResult, InputLog } from './rideState';
 
@@ -26,6 +27,9 @@ export type TodayResponse = {
   mine: RunSummary | null;
   board: Board;
   streak: number;
+  ghosts: Ghost[]; // up to 3 riders shown on the road, plus the pace bike when it's quiet
+  field: number[][]; // splits of up to 40 of today's runs, for the live position
+  fieldTotal: number; // how many runs the field stands for
 };
 
 export type StartResponse = { type: 'start'; ranked: boolean };

@@ -9,6 +9,7 @@ import '@fontsource/mukta/600.css';
 import { StrictMode, createContext, useCallback, useContext, useEffect, useReducer, useRef, useState } from 'react';
 import { FogRoad } from './scene/road';
 import { createRoot } from 'react-dom/client';
+import { ghostProgress, racePosition, riderProgress, type Ghost } from '../shared/ghosts';
 import type { Board, ScoreRequest, ScoreResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
 import { GATE_COUNT, type Ride } from '../shared/ride';
 import {
@@ -20,6 +21,7 @@ import {
   rightCount,
   startRide,
   type InputLog,
+  type RideAction,
   type RideState,
 } from '../shared/rideState';
 
@@ -43,7 +45,67 @@ const FLASH_TEXT: Record<'right' | 'wrong' | 'miss', string> = {
   miss: 'Missed the sign',
 };
 
-const Riding = ({ state, input }: { state: RideState; input: (key: string) => void }) => {
+type Field = Pick<TodayResponse, 'ghosts' | 'field' | 'fieldTotal'>;
+type Mark = { kind: 'passed' | 'lost'; at: number };
+type Race = { ahead: (boolean | null)[]; marks: (Mark | null)[]; delta: { text: string; up: boolean; at: number } | null };
+
+const ghostName = (g: Ghost) => (g.pace ? 'Pace bike' : `u/${g.name}`);
+const MARK_MS = 2500;
+const DELTA_MS = 1800;
+
+// Who is ahead of whom, with a little hysteresis so a ghost riding level with
+// you doesn't flicker between passed and lost.
+const stepRace = (r: Race, leads: number[], ghosts: Ghost[], now: number): Race => {
+  const ahead = leads.map((lead, i) => (lead > 0.06 ? true : lead < -0.06 ? false : (r.ahead[i] ?? null)));
+  const passed: string[] = [];
+  const lost: string[] = [];
+  const marks = ahead.map((a, i) => {
+    const was = r.ahead[i];
+    const g = ghosts[i];
+    if (g && was === true && a === false) {
+      passed.push(ghostName(g));
+      return { kind: 'passed' as const, at: now };
+    }
+    if (g && was === false && a === true) {
+      lost.push(ghostName(g));
+      return { kind: 'lost' as const, at: now };
+    }
+    const m = r.marks[i];
+    return m && now - m.at < MARK_MS ? m : null;
+  });
+  let delta = r.delta && now - r.delta.at < DELTA_MS ? r.delta : null;
+  if (passed.length) delta = { text: passed.length === 1 ? `Passed ${passed[0]}` : `Passed ${passed.length} riders`, up: true, at: now };
+  else if (lost.length) delta = { text: lost.length === 1 ? `${lost[0]} passed you` : `${lost.length} riders passed you`, up: false, at: now };
+  const same = delta === r.delta && marks.every((m, i) => m === r.marks[i]) && ahead.every((a, i) => a === r.ahead[i]);
+  return same ? r : { ahead, marks, delta };
+};
+
+const leadsAt = (ghosts: Ghost[], state: RideState) => {
+  const me = riderProgress(state);
+  return ghosts.map((g) => ghostProgress(g.splits, state.now) - me);
+};
+
+type Session = { ride: RideState; race: Race };
+const NO_RACE: Race = { ahead: [], marks: [], delta: null };
+
+// The ride reducer plus the race against the ghosts, stepped on every action.
+const sessionReducer = (ghosts: Ghost[]) => (s: Session, a: RideAction): Session => {
+  const ride = rideReducer(s.ride, a);
+  if (ride === s.ride) return s;
+  return { ride, race: stepRace(s.race, leadsAt(ghosts, ride), ghosts, ride.now) };
+};
+
+const Riding = ({
+  state,
+  input,
+  pos,
+  race,
+}: {
+  state: RideState;
+  input: (key: string) => void;
+  pos: { place: number; of: number };
+  race: Race;
+}) => {
   const gate = state.answers[state.gate] !== undefined;
   const recent = state.last && state.now - state.last.at < 700 ? state.last.kind : null;
 
@@ -65,6 +127,17 @@ const Riding = ({ state, input }: { state: RideState; input: (key: string) => vo
         <span className="fr-clock">{clock(state.now - state.startedAt)}</span>
       </div>
       <SignReader state={state} />
+      {pos.of > 1 && (
+        <div className="fr-pos" aria-label={`Position ${pos.place} of ${pos.of}`}>
+          <b>{ordinal(pos.place)}</b>
+          <small>of {pos.of}</small>
+        </div>
+      )}
+      {race.delta && state.now - race.delta.at < DELTA_MS && (
+        <div className={`fr-delta ${race.delta.up ? 'up' : 'down'}`} role="status">
+          {race.delta.text}
+        </div>
+      )}
       <div className="fr-speed">
         <b>{state.speed}</b>
         <small>KM/H</small>
@@ -255,7 +328,7 @@ const App = () => {
         <RideContext.Provider value={today.ride}>
           {runKey === 0 && <Start today={today} onStart={start} />}
           {runKey > 0 && (
-            <RideSession key={runKey} ranked={ranked} onScored={onScored} onAgain={start} />
+            <RideSession key={runKey} field={today} ranked={ranked} onScored={onScored} onAgain={start} />
           )}
         </RideContext.Provider>
       )}
@@ -266,10 +339,12 @@ const App = () => {
 // Mounted the moment the rider taps Start, so the clock starts then. Times are
 // whole ms since Start, the same numbers the server replays.
 const RideSession = ({
+  field,
   ranked,
   onScored,
   onAgain,
 }: {
+  field: Field;
   ranked: Promise<boolean>;
   onScored: (res: ScoreResponse) => void;
   onAgain: () => void;
@@ -277,7 +352,10 @@ const RideSession = ({
   const ride = useRideContext();
   const [t0] = useState(() => performance.now());
   const log = useRef<InputLog>([]);
-  const [state, dispatch] = useReducer(rideReducer, ride, (r) => startRide(r, 0));
+  const [reducer] = useState(() => sessionReducer(field.ghosts));
+  const [session, dispatch] = useReducer(reducer, ride, (r) => ({ ride: startRide(r, 0), race: NO_RACE }));
+  const state = session.ride;
+  const race = session.race;
   const [submit, setSubmit] = useState<Submit>({ status: 'sending' });
 
   const input = useCallback(
@@ -294,6 +372,9 @@ const RideSession = ({
     const id = window.setInterval(() => dispatch({ type: 'tick', now: Math.round(performance.now() - t0) }), 100);
     return () => window.clearInterval(id);
   }, [state.phase, t0]);
+
+  const leads = leadsAt(field.ghosts, state);
+  const pos = racePosition(riderProgress(state), field.field, field.fieldTotal, state.now);
 
   const done = state.phase === 'done';
   useEffect(() => {
@@ -325,8 +406,12 @@ const RideSession = ({
 
   return (
     <>
-      <RoadView ride={ride} state={state} />
-      {done ? <Finish state={state} submit={submit} onAgain={onAgain} /> : <Riding state={state} input={input} />}
+      <RoadView ride={ride} state={state} ghosts={field.ghosts} leads={leads} marks={race.marks} />
+      {done ? (
+        <Finish state={state} submit={submit} onAgain={onAgain} />
+      ) : (
+        <Riding state={state} input={input} pos={pos} race={race} />
+      )}
     </>
   );
 };
@@ -334,7 +419,19 @@ const RideSession = ({
 const FOG_SCALE = [0.75, 0.75, 0.9, 1, 1.12, 1.25];
 
 // Bridges React state into the three.js scene.
-const RoadView = ({ ride, state }: { ride: Ride; state: RideState }) => {
+const RoadView = ({
+  ride,
+  state,
+  ghosts,
+  leads,
+  marks,
+}: {
+  ride: Ride;
+  state: RideState;
+  ghosts: Ghost[];
+  leads: number[];
+  marks: (Mark | null)[];
+}) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const roadRef = useRef<FogRoad | null>(null);
   const shownGate = useRef(0);
@@ -356,6 +453,17 @@ const RoadView = ({ ride, state }: { ride: Ride; state: RideState }) => {
       roadRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    roadRef.current?.setGhosts(ghosts.map(ghostName));
+  }, [ghosts]);
+
+  useEffect(() => {
+    roadRef.current?.setGhostLeads(
+      leads,
+      marks.map((m) => m?.kind ?? null)
+    );
+  }, [leads, marks]);
 
   useEffect(() => {
     const road = roadRef.current;

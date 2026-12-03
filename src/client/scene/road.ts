@@ -81,6 +81,24 @@ const TREE_SPACING = 9.5;
 const TREES_PER_SIDE = 30;
 const KEYPAD_PX = 250;
 
+// Ghost riders: z = GHOST_BASE - lead * GHOST_GAP, so a ghost level with you
+// rides just ahead, and one a sign ahead is GHOST_GAP metres up the road.
+const GHOST_GAP = 13;
+const GHOST_BASE = -12;
+const GHOST_LANES = [-1.9, 2, -0.7];
+
+export type GhostMark = 'passed' | 'lost' | null;
+type GhostRider = {
+  group: THREE.Group;
+  mat: THREE.MeshBasicMaterial;
+  tail: THREE.Sprite;
+  tag: HTMLDivElement;
+  x: number;
+  z: number;
+  target: number;
+  seen: boolean;
+};
+
 type Sign = { group: THREE.Group; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; mat: THREE.MeshBasicMaterial };
 
 export class FogRoad {
@@ -108,6 +126,16 @@ export class FogRoad {
   private last = performance.now();
   private resizeObs: ResizeObserver;
   private disposed = false;
+  private ghosts: GhostRider[] = [];
+  private ghostGeo = {
+    wheel: new THREE.TorusGeometry(0.33, 0.05, 6, 18),
+    body: new THREE.BoxGeometry(0.32, 0.36, 1.2),
+    torso: new THREE.CylinderGeometry(0.19, 0.25, 0.78, 8),
+    helm: new THREE.SphereGeometry(0.2, 12, 8),
+    lamp: new THREE.BoxGeometry(0.2, 0.08, 0.04),
+  };
+  private tailLampMat = new THREE.MeshBasicMaterial({ color: 0xff3a24, toneMapped: false });
+  private projected = new THREE.Vector3();
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -370,6 +398,76 @@ export class FogRoad {
     this.passing.mat.opacity = 1;
   }
 
+  // One call per ride, with the riders that will appear on the road.
+  setGhosts(names: string[]) {
+    this.clearGhosts();
+    const host = this.canvas.parentElement;
+    names.forEach((name, i) => {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xe8eeea, transparent: true, opacity: 0.4, depthWrite: false });
+      const group = new THREE.Group();
+      group.scale.setScalar(1.1);
+      for (const z of [-0.7, 0.7]) {
+        const w = new THREE.Mesh(this.ghostGeo.wheel, mat);
+        w.rotation.y = Math.PI / 2;
+        w.position.set(0, 0.34, z);
+        group.add(w);
+      }
+      const body = new THREE.Mesh(this.ghostGeo.body, mat);
+      body.position.set(0, 0.72, 0);
+      const torso = new THREE.Mesh(this.ghostGeo.torso, mat);
+      torso.position.set(0, 1.26, 0.12);
+      torso.rotation.x = -0.35;
+      const helm = new THREE.Mesh(this.ghostGeo.helm, mat);
+      helm.position.set(0, 1.76, -0.04);
+      const lamp = new THREE.Mesh(this.ghostGeo.lamp, this.tailLampMat);
+      lamp.position.set(0, 0.82, 0.64);
+      const tail = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: this.glowTexture,
+          color: 0xff2a14,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+          transparent: true,
+          fog: false,
+        })
+      );
+      tail.position.set(0, 0.82, 0.66);
+      tail.scale.set(1.5, 1.5, 1);
+      group.add(body, torso, helm, lamp, tail);
+      const x = GHOST_LANES[i % GHOST_LANES.length] ?? 0;
+      group.position.set(x, 0, -80);
+      this.scene.add(group);
+      const tag = document.createElement('div');
+      tag.className = 'fr-tag';
+      tag.textContent = name;
+      host?.appendChild(tag);
+      this.ghosts.push({ group, mat, tail, tag, x, z: -80, target: -80, seen: false });
+    });
+  }
+
+  // lead: how many signs each ghost is ahead of you (negative = behind).
+  setGhostLeads(leads: number[], marks: GhostMark[]) {
+    this.ghosts.forEach((g, i) => {
+      g.target = GHOST_BASE - (leads[i] ?? -10) * GHOST_GAP;
+      if (!g.seen) {
+        g.z = g.target; // first placement: no swoop
+        g.seen = true;
+      }
+      const mark = marks[i] ?? null;
+      g.tag.className = mark ? `fr-tag ${mark}` : 'fr-tag';
+    });
+  }
+
+  private clearGhosts() {
+    for (const g of this.ghosts) {
+      this.scene.remove(g.group);
+      g.mat.dispose();
+      g.tail.material.dispose();
+      g.tag.remove();
+    }
+    this.ghosts = [];
+  }
+
   shake() {
     this.shakeUntil = performance.now() + 320;
   }
@@ -388,6 +486,7 @@ export class FogRoad {
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
+    this.clearGhosts();
     this.resizeObs.disconnect();
     this.renderer.dispose();
   }
@@ -405,6 +504,31 @@ export class FogRoad {
     this.camera.aspect = w / (h + shift);
     this.camera.setViewOffset(w, h + shift, 0, shift, w, h);
     this.camera.updateProjectionMatrix();
+  }
+
+  private moveGhosts(now: number, dt: number) {
+    const w = this.canvas.clientWidth;
+    const h = this.canvas.clientHeight;
+    const ease = 1 - Math.exp(-dt * 3);
+    for (const g of this.ghosts) {
+      g.z += (g.target - g.z) * ease;
+      const z = Math.max(-140, g.z);
+      g.group.position.set(g.x, Math.sin(now / 125 + g.x) * 0.02, z);
+      // a ghost level with you or behind slips out of view instead of filling the screen
+      const near = Math.max(0, Math.min(1, (-z - 3) / 5));
+      g.group.visible = near > 0;
+      const far = Math.max(0, -z);
+      g.mat.opacity = 0.42 * Math.exp(-this.density * far * 0.5) * near;
+      const vis = Math.exp(-this.density * far * 0.8) * near;
+      g.tail.material.opacity = Math.min(1, vis * 1.4);
+
+      this.projected.set(g.x, 2.85, z).project(this.camera);
+      const X = Math.max(56, Math.min(w - 56, ((this.projected.x + 1) / 2) * w));
+      const Y = ((1 - this.projected.y) / 2) * h;
+      const show = this.projected.z < 1 && z < -1.2 && Y < h - KEYPAD_PX - 10 && Math.abs(this.projected.x) < 1.1 && vis > 0.08;
+      g.tag.style.opacity = show ? Math.min(1, vis * 1.6).toFixed(2) : '0';
+      g.tag.style.transform = `translate(${X.toFixed(1)}px, ${Y.toFixed(1)}px) translate(-50%, -100%)`;
+    }
   }
 
   private frame = (now: number) => {
@@ -454,6 +578,8 @@ export class FogRoad {
         this.passing.group.visible = false;
       }
     }
+
+    this.moveGhosts(now, dt);
 
     this.camera.position.y = 1.45 + Math.sin(now / 110) * 0.012 * (this.speed / 11);
     this.renderer.render(this.scene, this.camera);

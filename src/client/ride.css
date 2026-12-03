@@ -109,3 +109,17 @@
 .fr-row.gap { color: var(--ink-dim); padding-top: 0; padding-bottom: 0; line-height: 1; }
 .fr-note { font-family: var(--f-sign); font-size: 13px; color: var(--ink-dim); text-align: center; }
 .fr-streak { color: var(--sodium); font-weight: 600; }
+
+/* ghost riders and race position, from the locked design */
+.fr-tag { position: absolute; left: 0; top: 0; z-index: 2; transform: translate(-50%, -100%); font-size: 13px; line-height: 1; padding: 5px 9px 4px;
+  border-radius: 999px; background: rgba(12, 15, 15, 0.55); border: 1px solid var(--glass-line); color: var(--chalk); white-space: nowrap;
+  pointer-events: none; will-change: transform; opacity: 0; transition: color 0.3s, border-color 0.3s; }
+.fr-tag.passed { color: var(--lane); border-color: rgba(227, 185, 60, 0.55); }
+.fr-tag.lost { color: #ffb4a8; border-color: rgba(224, 65, 47, 0.55); }
+.fr-pos { position: absolute; top: 40px; right: 16px; padding: 3px 10px 1px; border-radius: 999px; background: rgba(12, 15, 15, 0.55); z-index: 3;
+  display: flex; align-items: baseline; gap: 6px; font-family: var(--f-sign); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8); }
+.fr-pos b { font-weight: 900; font-size: 26px; color: var(--chalk); font-variant-numeric: tabular-nums; }
+.fr-pos small { font-size: 13px; color: var(--ink); opacity: 0.85; }
+.fr-delta { position: absolute; z-index: 3; left: 18px; right: 18px; bottom: 306px; font-family: var(--f-sign); font-weight: 800; font-size: 17px; }
+.fr-delta.up { color: var(--lane); text-shadow: 0 0 10px rgba(227, 185, 60, 0.6); }
+.fr-delta.down { color: var(--taillight); text-shadow: 0 0 10px rgba(224, 65, 47, 0.6); }
