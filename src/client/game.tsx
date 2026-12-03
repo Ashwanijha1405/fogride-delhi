@@ -326,7 +326,12 @@ const App = () => {
       )}
       {today && (
         <RideContext.Provider value={today.ride}>
-          {runKey === 0 && <Start today={today} onStart={start} />}
+          {runKey === 0 && (
+            <>
+              <IdleRoad difficulty={today.ride.difficulty} />
+              <Start today={today} onStart={start} />
+            </>
+          )}
           {runKey > 0 && (
             <RideSession key={runKey} field={today} ranked={ranked} onScored={onScored} onAgain={start} />
           )}
@@ -416,6 +421,26 @@ const RideSession = ({
   );
 };
 
+// The road behind the start screen: no sign yet, cruising in the fog.
+const IdleRoad = ({ difficulty }: { difficulty: number }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    let road: FogRoad;
+    try {
+      road = new FogRoad(canvas);
+    } catch (err) {
+      console.error('3D road failed to start', err);
+      return;
+    }
+    road.setSign(null);
+    road.setSpeed(SPEED.start, SPEED.min, SPEED.max, FOG_SCALE[difficulty] ?? 1);
+    return () => road.dispose();
+  }, [difficulty]);
+  return <canvas ref={canvasRef} className="fr-canvas" aria-hidden="true" />;
+};
+
 const FOG_SCALE = [0.75, 0.75, 0.9, 1, 1.12, 1.25];
 
 // Bridges React state into the three.js scene.
@@ -441,7 +466,13 @@ const RoadView = ({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const road = new FogRoad(canvas);
+    let road: FogRoad;
+    try {
+      road = new FogRoad(canvas);
+    } catch (err) {
+      console.error('3D road failed to start', err); // the ride still works without it
+      return;
+    }
     roadRef.current = road;
     void Promise.all([
       document.fonts.load('900 196px Overpass'),
