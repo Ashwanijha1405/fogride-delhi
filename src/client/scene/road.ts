@@ -2,6 +2,8 @@
 // One instance per ride screen. React pushes state in; the scene animates itself.
 import * as THREE from 'three';
 import type { Gate } from '../../shared/ride';
+import type { Mode } from '../mode';
+import { drawFarSkyline } from './skyline';
 
 export type SignState = { gate: Gate; typed: string; result: 'right' | 'wrong' | null };
 
@@ -99,6 +101,25 @@ type GhostRider = {
   seen: boolean;
 };
 
+// Night: sodium lamps in thick kohra. Dawn: the sun low through warm smog, lamps going off.
+type Look = {
+  fog: number;
+  sky: [string, string];
+  hemi: [number, number, number];
+  head: number;
+  sun: number;
+  lamp: number; // 0..1, lamp glow and light strength
+  exposure: number;
+  ghost: number;
+  ghostOpacity: number;
+  far: [number, number]; // skyline colour and opacity
+  fogMul: number; // dawn haze is bright, so it needs less density to feel as thick
+};
+const LOOKS: Record<Mode, Look> = {
+  night: { fog: 0x3d3a33, sky: ['#0d1112', '#3d3a33'], hemi: [0x6b6455, 0x111111, 0.35], head: 40, sun: 0, lamp: 1, exposure: 1.15, ghost: 0xe8eeea, ghostOpacity: 0.42, far: [0x2a2824, 0.5], fogMul: 1 },
+  dawn: { fog: 0xc9b99a, sky: ['#8fa2a6', '#d9c7a5'], hemi: [0xfff0d8, 0x5a4e40, 1.15], head: 4, sun: 2.2, lamp: 0.06, exposure: 1.0, ghost: 0x3e4548, ghostOpacity: 0.5, far: [0x9a8a72, 0.42], fogMul: 0.7 },
+};
+
 type Sign = { group: THREE.Group; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; mat: THREE.MeshBasicMaterial };
 
 export class FogRoad {
@@ -136,37 +157,51 @@ export class FogRoad {
   };
   private tailLampMat = new THREE.MeshBasicMaterial({ color: 0xff3a24, toneMapped: false });
   private projected = new THREE.Vector3();
+  private look: Look = LOOKS.night;
+  private hemi = new THREE.HemisphereLight();
+  private head = new THREE.SpotLight(0xfff1d6, 40, 60, 0.45, 0.65, 1);
+  private sun = new THREE.DirectionalLight(0xffe6c4, 0);
+  private skyCanvas = makeCanvas(4, 256, () => undefined);
+  private skyTex = srgb(new THREE.CanvasTexture(this.skyCanvas));
+  private sunDisc = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: this.sunTexture(), depthWrite: false, transparent: true, fog: false })
+  );
+  private lampHeadMats: THREE.MeshBasicMaterial[] = [];
+  private farMat = new THREE.MeshBasicMaterial({
+    map: new THREE.CanvasTexture(makeCanvas(2048, 512, (g, w, h) => drawFarSkyline(g, w, h))),
+    transparent: true,
+    depthWrite: false,
+    fog: false,
+  });
 
-  constructor(private canvas: HTMLCanvasElement) {
+  constructor(
+    private canvas: HTMLCanvasElement,
+    mode: Mode = 'night'
+  ) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
 
-    const fogColor = new THREE.Color(0x3d3a33);
-    this.fog = new THREE.FogExp2(fogColor, this.density);
+    this.fog = new THREE.FogExp2(0x3d3a33, this.density);
     this.scene.fog = this.fog;
-    const sky = new THREE.CanvasTexture(
-      makeCanvas(4, 256, (g) => {
-        const l = g.createLinearGradient(0, 0, 0, 256);
-        l.addColorStop(0, '#0d1112');
-        l.addColorStop(0.5, `#${fogColor.getHexString()}`);
-        l.addColorStop(1, `#${fogColor.getHexString()}`);
-        g.fillStyle = l;
-        g.fillRect(0, 0, 4, 256);
-      })
-    );
-    this.scene.background = srgb(sky);
+    this.scene.background = this.skyTex;
 
     this.camera.position.set(0, 1.45, 0);
     this.camera.lookAt(0, 1.45, -20);
 
-    this.scene.add(new THREE.HemisphereLight(0x6b6455, 0x111111, 0.35 * Math.PI));
-    const head = new THREE.SpotLight(0xfff1d6, 40, 60, 0.45, 0.65, 1);
-    head.position.set(0, 1.1, 0.5);
-    head.target.position.set(0, 0, -24);
-    this.scene.add(head, head.target);
+    this.head.position.set(0, 1.1, 0.5);
+    this.head.target.position.set(0, 0, -24);
+    this.sun.position.set(30, 18, -60);
+    this.sunDisc.position.set(16, 22, -280);
+    this.sunDisc.scale.set(110, 110, 1);
+    this.scene.add(this.hemi, this.head, this.head.target, this.sun, this.sunDisc);
+    // the city on the horizon: 520 m wide, its skyline base sitting at eye level
+    const far = new THREE.Mesh(new THREE.PlaneGeometry(520, 130), this.farMat);
+    far.position.set(0, 130 * (0.62 - 0.5) + 1.45, -300);
+    far.renderOrder = -1;
+    this.scene.add(far);
 
     const { roadMap, roughMap } = this.buildRoad();
     this.roadMap = roadMap;
@@ -176,6 +211,8 @@ export class FogRoad {
     this.sign = this.buildGantry();
     this.passing = this.buildGantry();
     this.passing.group.visible = false;
+
+    this.setMode(mode);
 
     this.resizeObs = new ResizeObserver(() => this.resize());
     this.resizeObs.observe(canvas);
@@ -204,11 +241,18 @@ export class FogRoad {
       g.fillRect(0, 0, w, h);
       g.filter = 'blur(10px)';
       const r = rng(9);
+      g.fillStyle = '#262626';
       for (let i = 0; i < 14; i++) {
-        g.fillStyle = '#262626';
-        g.beginPath();
-        g.ellipse(r() * w, r() * h, 18 + r() * 40, 30 + r() * 80, 0, 0, Math.PI * 2);
-        g.fill();
+        const x = r() * w;
+        const y = r() * h;
+        const rx = 18 + r() * 40;
+        const ry = 30 + r() * 80;
+        // drawn three times so puddles wrap across the tile edge with no seam
+        for (const dy of [-h, 0, h]) {
+          g.beginPath();
+          g.ellipse(x, y + dy, rx, ry, 0, 0, Math.PI * 2);
+          g.fill();
+        }
       }
     });
     const roadMap = srgb(new THREE.CanvasTexture(roadCanvas));
@@ -293,7 +337,9 @@ export class FogRoad {
         pole.position.y = 4;
         const arm = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.08, 0.08), this.poleMat);
         arm.position.set(-side * 1.1, 8, 0);
-        const head = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.12, 0.26), new THREE.MeshBasicMaterial({ color: 0xffd9a0 }));
+        const headMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+        this.lampHeadMats.push(headMat);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.12, 0.26), headMat);
         head.position.set(-side * 2.1, 7.92, 0);
         const glow = new THREE.Sprite(
           new THREE.SpriteMaterial({ map: this.glowTexture, color: 0xffb060, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false })
@@ -398,12 +444,59 @@ export class FogRoad {
     this.passing.mat.opacity = 1;
   }
 
+  setMode(mode: Mode) {
+    const L = LOOKS[mode];
+    this.look = L;
+    this.fog.color.setHex(L.fog);
+    const g = this.skyCanvas.getContext('2d');
+    if (g) {
+      const fogCss = `#${new THREE.Color(L.fog).getHexString()}`;
+      const grad = g.createLinearGradient(0, 0, 0, 256);
+      grad.addColorStop(0, L.sky[0]);
+      grad.addColorStop(0.35, L.sky[1]);
+      grad.addColorStop(0.5, fogCss);
+      grad.addColorStop(1, fogCss);
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 4, 256);
+      this.skyTex.needsUpdate = true;
+    }
+    this.hemi.color.setHex(L.hemi[0]);
+    this.hemi.groundColor.setHex(L.hemi[1]);
+    this.hemi.intensity = L.hemi[2] * Math.PI;
+    this.head.intensity = L.head;
+    this.sun.intensity = L.sun * Math.PI;
+    this.sunDisc.visible = L.sun > 0;
+    for (const l of this.lights) l.intensity = 30 * L.lamp;
+    for (const m of this.lampHeadMats) m.color.setHex(L.lamp > 0.5 ? 0xffd9a0 : 0x8a8478);
+    for (const gh of this.ghosts) gh.mat.color.setHex(L.ghost);
+    this.renderer.toneMappingExposure = L.exposure;
+    this.farMat.color.setHex(L.far[0]);
+    this.farMat.opacity = L.far[1];
+  }
+
+  private sunTexture() {
+    return srgb(
+      new THREE.CanvasTexture(
+        makeCanvas(256, 256, (g) => {
+          const r = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+          r.addColorStop(0, 'rgba(255,250,236,1)');
+          r.addColorStop(0.09, 'rgba(255,246,226,1)');
+          r.addColorStop(0.12, 'rgba(255,226,180,.55)');
+          r.addColorStop(0.4, 'rgba(255,214,160,.16)');
+          r.addColorStop(1, 'rgba(255,214,160,0)');
+          g.fillStyle = r;
+          g.fillRect(0, 0, 256, 256);
+        })
+      )
+    );
+  }
+
   // One call per ride, with the riders that will appear on the road.
   setGhosts(names: string[]) {
     this.clearGhosts();
     const host = this.canvas.parentElement;
     names.forEach((name, i) => {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xe8eeea, transparent: true, opacity: 0.4, depthWrite: false });
+      const mat = new THREE.MeshBasicMaterial({ color: this.look.ghost, transparent: true, opacity: 0.4, depthWrite: false });
       const group = new THREE.Group();
       group.scale.setScalar(1.1);
       for (const z of [-0.7, 0.7]) {
@@ -518,7 +611,7 @@ export class FogRoad {
       const near = Math.max(0, Math.min(1, (-z - 3) / 5));
       g.group.visible = near > 0;
       const far = Math.max(0, -z);
-      g.mat.opacity = 0.42 * Math.exp(-this.density * far * 0.5) * near;
+      g.mat.opacity = this.look.ghostOpacity * Math.exp(-this.density * far * 0.5) * near;
       const vis = Math.exp(-this.density * far * 0.8) * near;
       g.tail.material.opacity = Math.min(1, vis * 1.4);
 
@@ -537,7 +630,7 @@ export class FogRoad {
     this.last = now;
     this.scroll += this.speed * dt;
     this.density += (this.targetDensity - this.density) * Math.min(1, dt * 2);
-    this.fog.density = this.density;
+    this.fog.density = this.density * this.look.fogMul;
 
     this.roadMap.offset.y = (this.scroll / TILE) % 1;
     this.roughMap.offset.y = this.roadMap.offset.y;
@@ -549,8 +642,8 @@ export class FogRoad {
       const z = 6 - ((((L.i * LAMP_SPACING + (L.side > 0 ? LAMP_SPACING / 2 : 0) - this.scroll) % cycle) + cycle) % cycle);
       L.group.position.z = z;
       const vis = Math.exp(-this.density * Math.max(0, -z) * 0.55);
-      L.glow.material.opacity = vis;
-      L.coneMat.opacity = 0.05 * vis;
+      L.glow.material.opacity = vis * this.look.lamp;
+      L.coneMat.opacity = 0.05 * vis * this.look.lamp;
       heads.push({ p: new THREE.Vector3(L.side * 5.1, 7.8, z), d: Math.abs(z + 6) });
     }
     heads.sort((a, b) => a.d - b.d);

@@ -1,5 +1,6 @@
 import './index.css';
 import './ride.css';
+import './landing.css';
 import '@fontsource/overpass/600.css';
 import '@fontsource/overpass/800.css';
 import '@fontsource/overpass/900.css';
@@ -8,6 +9,7 @@ import '@fontsource/mukta/600.css';
 
 import { StrictMode, createContext, useCallback, useContext, useEffect, useReducer, useRef, useState } from 'react';
 import { FogRoad } from './scene/road';
+import { saveMode, savedMode, type Mode } from './mode';
 import { createRoot } from 'react-dom/client';
 import { ghostProgress, racePosition, riderProgress, type Ghost } from '../shared/ghosts';
 import type { Board, ScoreRequest, ScoreResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
@@ -287,6 +289,12 @@ const App = () => {
   const [today, setToday] = useState<TodayResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [runKey, setRunKey] = useState(0);
+  const [mode, setMode] = useState<Mode>(savedMode);
+  const flipMode = () => {
+    const next: Mode = mode === 'dawn' ? 'night' : 'dawn';
+    saveMode(next);
+    setMode(next);
+  };
   const [ranked, setRanked] = useState<Promise<boolean>>(() => Promise.resolve(false));
 
   useEffect(() => {
@@ -313,7 +321,8 @@ const App = () => {
     setToday((t) => (t ? { ...t, board: res.board, ...(res.ranked ? { mine: res.mine, streak: res.streak } : {}) } : t));
 
   return (
-    <div className="fr">
+    <div className={`fr grain ${mode}`}>
+      <div className="vignette" />
       {error && (
         <div className="fr-panel">
           <p>Today's ride didn't load ({error}). Close and reopen the post to try again.</p>
@@ -328,12 +337,20 @@ const App = () => {
         <RideContext.Provider value={today.ride}>
           {runKey === 0 && (
             <>
-              <IdleRoad difficulty={today.ride.difficulty} />
+              <IdleRoad difficulty={today.ride.difficulty} mode={mode} />
+              <button
+                type="button"
+                className="land-mode"
+                onClick={flipMode}
+                aria-label={mode === 'dawn' ? 'Switch to night ride' : 'Switch to morning ride'}
+              >
+                {mode === 'dawn' ? '☾' : '☀'}
+              </button>
               <Start today={today} onStart={start} />
             </>
           )}
           {runKey > 0 && (
-            <RideSession key={runKey} field={today} ranked={ranked} onScored={onScored} onAgain={start} />
+            <RideSession key={runKey} mode={mode} field={today} ranked={ranked} onScored={onScored} onAgain={start} />
           )}
         </RideContext.Provider>
       )}
@@ -344,11 +361,13 @@ const App = () => {
 // Mounted the moment the rider taps Start, so the clock starts then. Times are
 // whole ms since Start, the same numbers the server replays.
 const RideSession = ({
+  mode,
   field,
   ranked,
   onScored,
   onAgain,
 }: {
+  mode: Mode;
   field: Field;
   ranked: Promise<boolean>;
   onScored: (res: ScoreResponse) => void;
@@ -411,7 +430,7 @@ const RideSession = ({
 
   return (
     <>
-      <RoadView ride={ride} state={state} ghosts={field.ghosts} leads={leads} marks={race.marks} />
+      <RoadView mode={mode} ride={ride} state={state} ghosts={field.ghosts} leads={leads} marks={race.marks} />
       {done ? (
         <Finish state={state} submit={submit} onAgain={onAgain} />
       ) : (
@@ -422,21 +441,29 @@ const RideSession = ({
 };
 
 // The road behind the start screen: no sign yet, cruising in the fog.
-const IdleRoad = ({ difficulty }: { difficulty: number }) => {
+const IdleRoad = ({ difficulty, mode }: { difficulty: number; mode: Mode }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const roadRef = useRef<FogRoad | null>(null);
+  useEffect(() => {
+    roadRef.current?.setMode(mode);
+  }, [mode]);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     let road: FogRoad;
     try {
-      road = new FogRoad(canvas);
+      road = new FogRoad(canvas, savedMode());
     } catch (err) {
       console.error('3D road failed to start', err);
       return;
     }
+    roadRef.current = road;
     road.setSign(null);
     road.setSpeed(SPEED.start, SPEED.min, SPEED.max, FOG_SCALE[difficulty] ?? 1);
-    return () => road.dispose();
+    return () => {
+      road.dispose();
+      roadRef.current = null;
+    };
   }, [difficulty]);
   return <canvas ref={canvasRef} className="fr-canvas" aria-hidden="true" />;
 };
@@ -445,12 +472,14 @@ const FOG_SCALE = [0.75, 0.75, 0.9, 1, 1.12, 1.25];
 
 // Bridges React state into the three.js scene.
 const RoadView = ({
+  mode,
   ride,
   state,
   ghosts,
   leads,
   marks,
 }: {
+  mode: Mode;
   ride: Ride;
   state: RideState;
   ghosts: Ghost[];
@@ -468,7 +497,7 @@ const RoadView = ({
     if (!canvas) return;
     let road: FogRoad;
     try {
-      road = new FogRoad(canvas);
+      road = new FogRoad(canvas, savedMode());
     } catch (err) {
       console.error('3D road failed to start', err); // the ride still works without it
       return;
@@ -488,6 +517,10 @@ const RoadView = ({
   useEffect(() => {
     roadRef.current?.setGhosts(ghosts.map(ghostName));
   }, [ghosts]);
+
+  useEffect(() => {
+    roadRef.current?.setMode(mode);
+  }, [mode]);
 
   useEffect(() => {
     roadRef.current?.setGhostLeads(

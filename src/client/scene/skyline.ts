@@ -472,3 +472,35 @@ export class Skyline {
     ctx.fillRect(0, H * 0.55, W, H * 0.45);
   }
 }
+
+// Far Delhi silhouettes for the 3D road's horizon. Packed near the middle,
+// because a phone held upright only sees about 25 degrees of road.
+export const drawFarSkyline = (g: G, w: number, h: number) => {
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = '#fff';
+  const base = h * 0.62;
+  g.beginPath();
+  g.moveTo(0, h);
+  for (let x = 0; x <= w; x += 8) g.lineTo(x, base - Math.sin((x / w) * Math.PI * 6) * h * 0.012 - Math.sin((x / w) * Math.PI * 15) * h * 0.006);
+  g.lineTo(w, h);
+  g.fill();
+  qutub(g, w * 0.44, base, h * 0.34);
+  tomb(g, w * 0.575, base, h * 0.2);
+  g.globalAlpha = 0.8;
+  const r = rng(41);
+  for (let x = 0; x < w; x += 14) {
+    g.beginPath();
+    g.arc(x, base + h * 0.03, 8 + r() * 12, Math.PI, 0);
+    g.fill();
+  }
+  gate(g, w * 0.515, base + h * 0.035, h * 0.19);
+  g.globalAlpha = 1;
+  // fade the base out so it melts into the haze instead of ending in a hard edge
+  g.globalCompositeOperation = 'destination-out';
+  const fade = g.createLinearGradient(0, h * 0.62, 0, h * 0.74);
+  fade.addColorStop(0, 'rgba(0,0,0,0)');
+  fade.addColorStop(1, 'rgba(0,0,0,1)');
+  g.fillStyle = fade;
+  g.fillRect(0, h * 0.62, w, h * 0.38);
+  g.globalCompositeOperation = 'source-over';
+};
