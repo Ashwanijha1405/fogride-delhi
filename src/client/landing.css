@@ -34,3 +34,4 @@
 
 .land-meter { font-size: 13px; max-width: 340px; width: 100%; margin: 0 auto; text-align: center; }
 .land-twist { color: var(--sodium, #f2a93b); font-weight: 600; }
+.fr-sound { right: 60px; font-size: 16px; }

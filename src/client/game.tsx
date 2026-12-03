@@ -10,6 +10,7 @@ import '@fontsource/mukta/600.css';
 import { StrictMode, createContext, useCallback, useContext, useEffect, useReducer, useRef, useState } from 'react';
 import { FogRoad } from './scene/road';
 import { seenTutorial } from './seen';
+import { sound } from './sound';
 import { Tutorial } from './tutorial';
 import { saveMode, savedMode, type Mode } from './mode';
 import { createRoot } from 'react-dom/client';
@@ -400,6 +401,20 @@ const getJson = async <T,>(url: string, init?: RequestInit): Promise<T> => {
   return (await res.json()) as T;
 };
 
+const SoundToggle = () => {
+  const [on, setOn] = useState(sound.on);
+  const flip = () => {
+    sound.unlock();
+    sound.setOn(!on);
+    setOn(!on);
+  };
+  return (
+    <button type="button" className="land-mode fr-sound" onClick={flip} aria-label={on ? 'Mute sound' : 'Turn sound on'} aria-pressed={!on}>
+      {on ? '🔊' : '🔇'}
+    </button>
+  );
+};
+
 const App = () => {
   const [today, setToday] = useState<TodayResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -422,6 +437,7 @@ const App = () => {
   }, []);
 
   const start = () => {
+    sound.unlock();
     if (runKey === 0 && !seenTutorial() && tut === null) {
       setTut('first');
       return;
@@ -468,6 +484,7 @@ const App = () => {
               >
                 {mode === 'dawn' ? '☾' : '☀'}
               </button>
+              <SoundToggle />
               {tut === null && <Start today={today} onStart={start} onHowTo={() => setTut('again')} />}
               {tut === 'first' && (
                 <Tutorial
@@ -535,6 +552,33 @@ const RideSession = ({
   const pos = racePosition(riderProgress(state), field.field, field.fieldTotal, state.now);
 
   const done = state.phase === 'done';
+
+  // Sound follows the ride: engine with speed, a cue for every result and overtake.
+  useEffect(() => {
+    sound.startRide(SPEED.start);
+    return () => sound.endRide();
+  }, []);
+  useEffect(() => sound.speed(state.speed), [state.speed]);
+  const lastAt = state.last?.at;
+  useEffect(() => {
+    const kind = state.last?.kind;
+    if (kind === 'right') {
+      if (state.goldenGate !== null && state.gate - 1 === state.goldenGate) sound.golden();
+      else sound.right();
+    } else if (kind === 'wrong') sound.wrong();
+    else if (kind === 'miss') sound.miss();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per result
+  }, [lastAt]);
+  const passAt = race.delta?.up ? race.delta.at : null;
+  useEffect(() => {
+    if (passAt !== null) sound.whoosh();
+  }, [passAt]);
+  useEffect(() => {
+    if (!done) return;
+    sound.finish();
+    sound.endRide();
+  }, [done]);
+
   useEffect(() => {
     if (!done) return;
     let live = true;
