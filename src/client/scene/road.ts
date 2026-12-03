@@ -645,7 +645,7 @@ export class FogRoad {
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
     const ease = 1 - Math.exp(-dt * 3);
-    const placed: { g: (typeof this.ghosts)[number]; X: number; Y: number; show: boolean; wide: number }[] = [];
+    const placed: { g: GhostRider; X: number; Y: number; show: boolean; wide: number }[] = [];
     for (const g of this.ghosts) {
       g.z += (g.target - g.z) * ease;
       const z = Math.max(-140, g.z);
