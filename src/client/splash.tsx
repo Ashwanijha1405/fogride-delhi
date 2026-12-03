@@ -1,10 +1,17 @@
 import './index.css';
+import './ride.css';
+import './landing.css';
+import '@fontsource/overpass/800.css';
+import '@fontsource/overpass/900.css';
+import '@fontsource/mukta/400.css';
+import '@fontsource/mukta/600.css';
 
-import { navigateTo } from '@devvit/web/client';
-import { context, requestExpandedMode } from '@devvit/web/client';
-import { StrictMode, useEffect, useState } from 'react';
-import type { TodayResponse } from '../shared/api';
+import { requestExpandedMode } from '@devvit/web/client';
+import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { TodayResponse } from '../shared/api';
+import { saveMode, savedMode, type Mode } from './mode';
+import { Skyline } from './scene/skyline';
 
 const useToday = () => {
   const [today, setToday] = useState<TodayResponse | null>(null);
@@ -12,63 +19,86 @@ const useToday = () => {
     fetch('/api/today')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: TodayResponse | null) => setToday(data))
-      .catch((err) => console.error('Failed to load today', err));
+      .catch((err: unknown) => console.error('Failed to load today', err));
   }, []);
   return today;
 };
 
+const ridersLine = (t: TodayResponse) => {
+  const n = t.board.total;
+  if (t.mine) return `You rode it in ${(t.mine.ms / 1000).toFixed(1)} s. ${n === 1 ? 'Only you so far.' : `${n} riders so far.`}`;
+  if (n === 0) return 'Nobody is out yet. Be the first ghost in the fog.';
+  return `${n} ${n === 1 ? 'Redditor is' : 'Redditors are'} already out in the fog.`;
+};
+
 export const Splash = () => {
   const today = useToday();
+  const [mode, setMode] = useState<Mode>(savedMode);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const skyRef = useRef<Skyline | null>(null);
+  const ghosts = today ? Math.min(2, today.board.total) : 2;
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const sky = new Skyline(canvas, savedMode(), ghosts);
+    skyRef.current = sky;
+    return () => sky.dispose();
+  }, [ghosts]);
+
+  useEffect(() => {
+    skyRef.current?.setMode(mode);
+  }, [mode]);
+
+  const flip = () => {
+    const next: Mode = mode === 'dawn' ? 'night' : 'dawn';
+    saveMode(next);
+    setMode(next);
+  };
+
+  const streak = today?.streak ?? 0;
   return (
-    <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-white dark:bg-gray-900">
-      <img
-        className="object-contain w-1/2 max-w-[250px] mx-auto"
-        src="/snoo.png"
-        alt="Snoo"
-      />
-      <div className="flex flex-col items-center gap-2">
-        <h1 className="text-2xl font-bold text-center text-gray-900 dark:text-white">
-          {today ? `Fog Ride #${today.ride.day}` : 'Fog Ride'}
+    <div className={`land grain ${mode}`}>
+      <canvas ref={canvasRef} aria-hidden="true" />
+      <div className="vignette" />
+      <button
+        type="button"
+        className="land-mode"
+        onClick={flip}
+        aria-label={mode === 'dawn' ? 'Switch to night ride' : 'Switch to morning ride'}
+      >
+        {mode === 'dawn' ? '☾' : '☀'}
+      </button>
+      <div className="land-ui">
+        <h1 className="land-title">
+          <span className="hi">धुंध सवारी</span>
+          <span className="en">FOG RIDE</span>
         </h1>
-        <p className="text-base text-center text-gray-600 dark:text-gray-300">
-          {today
-            ? `${today.ride.route.en}, ${today.ride.fog.toLowerCase()}. ${today.ride.gates.length} signs to the finish at ${today.ride.finish.en}.`
-            : 'Loading today’s ride…'}
-        </p>
-        <p className="text-sm text-center text-gray-500">
-          Hi {context.username ?? 'rider'}. The real opening screen comes in step 6.
-        </p>
+        <div className="land-bottom">
+          <p className="land-day">
+            {today ? (
+              <>
+                <b>Day {today.ride.day}</b> on {today.ride.route.en}. {ridersLine(today)}
+              </>
+            ) : (
+              'Checking the fog…'
+            )}
+          </p>
+          {streak > 0 && (
+            <div className="land-streak">
+              <span className="fr-lanes">
+                {Array.from({ length: 7 }, (_, i) => (
+                  <i key={i} className={i < Math.min(streak, 7) ? 'right' : ''} />
+                ))}
+              </span>
+              <span>{streak}-day streak</span>
+            </div>
+          )}
+          <button type="button" className="fr-btn" onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}>
+            {today?.mine ? 'See the board' : 'Start ride'}
+          </button>
+        </div>
       </div>
-      <div className="flex items-center justify-center mt-5">
-        <button
-          className="flex items-center justify-center bg-[#d93900] dark:bg-orange-600 text-white w-auto h-10 rounded-full cursor-pointer transition-colors px-4 hover:bg-[#c23300] dark:hover:bg-orange-700"
-          onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
-        >
-          Tap to Start
-        </button>
-      </div>
-      <footer className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-3 text-[0.8em] text-gray-600 dark:text-gray-400">
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://developers.reddit.com/docs')}
-        >
-          Docs
-        </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://www.reddit.com/r/Devvit')}
-        >
-          r/Devvit
-        </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://discord.com/invite/R7yu2wh9Qz')}
-        >
-          Discord
-        </button>
-      </footer>
     </div>
   );
 };
