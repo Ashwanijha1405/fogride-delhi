@@ -1,6 +1,7 @@
 // The 3D night road, ported from design/mvp-design-locked.html.
 // One instance per ride screen. React pushes state in; the scene animates itself.
 import * as THREE from 'three';
+import { Governor, initialTier, saveTier, savedTier, settingsFor, type Tier } from './quality';
 import type { Gate } from '../../shared/ride';
 import type { Mode } from '../mode';
 import { drawFarSkyline } from './skyline';
@@ -159,7 +160,8 @@ export class FogRoad {
   private roadMap: THREE.CanvasTexture;
   private roughMap: THREE.CanvasTexture;
   private kerbs: THREE.Texture[] = [];
-  private lamps: { group: THREE.Group; glow: THREE.Sprite; coneMat: THREE.MeshBasicMaterial; i: number; side: number }[] = [];
+  private lamps: { group: THREE.Group; glow: THREE.Sprite; coneMat: THREE.MeshBasicMaterial; beam: THREE.Mesh; i: number; side: number }[] = [];
+  private governor: Governor;
   private lights: THREE.PointLight[] = [];
   private trees: { group: THREE.Group; i: number; off: number }[] = [];
   private sign: Sign;
@@ -209,8 +211,10 @@ export class FogRoad {
     private canvas: HTMLCanvasElement,
     mode: Mode = 'night'
   ) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const tier = initialTier({ cores: nav.hardwareConcurrency, memoryGb: nav.deviceMemory, saved: savedTier() });
+    this.governor = new Governor(tier);
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: tier === 2, powerPreference: 'high-performance' });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
@@ -244,6 +248,7 @@ export class FogRoad {
     this.passing.group.visible = false;
 
     this.setMode(mode);
+    this.applyQuality(tier);
 
     this.resizeObs = new ResizeObserver(() => this.resize());
     this.resizeObs.observe(canvas);
@@ -382,7 +387,7 @@ export class FogRoad {
         beam.position.set(-side * 2.1, 7.9 - 3.9, 0);
         group.add(pole, arm, head, glow, beam);
         this.scene.add(group);
-        this.lamps.push({ group, glow, coneMat, i, side });
+        this.lamps.push({ group, glow, coneMat, beam, i, side });
       }
     }
     for (let k = 0; k < 6; k++) {
@@ -618,6 +623,18 @@ export class FogRoad {
     this.targetDensity = (0.062 - t * 0.04) * fogScale;
   }
 
+  // Fewer pixels, lights, cones and trees. Changing the light count recompiles
+  // shaders once, so tiers only ever step down.
+  private applyQuality(tier: Tier) {
+    const q = settingsFor(tier, window.devicePixelRatio);
+    this.renderer.setPixelRatio(q.dpr);
+    this.lights.forEach((l, k) => (l.visible = k < q.lights));
+    for (const L of this.lamps) L.beam.visible = q.cones;
+    for (const T of this.trees) T.group.visible = T.i % q.treeEvery === 0;
+    this.canvas.dataset.quality = String(tier);
+    this.resize();
+  }
+
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
@@ -738,6 +755,11 @@ export class FogRoad {
 
     this.camera.position.y = 1.45 + Math.sin(now / 110) * 0.012 * (this.speed / 11);
     this.renderer.render(this.scene, this.camera);
+    const drop = this.governor.frame(now, document.hidden);
+    if (drop !== null) {
+      this.applyQuality(drop);
+      saveTier(drop);
+    }
     this.raf = requestAnimationFrame(this.frame);
   };
 }
