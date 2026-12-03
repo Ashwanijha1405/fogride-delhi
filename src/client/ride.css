@@ -144,3 +144,39 @@
 .fr-rival { font-family: var(--f-sign); font-weight: 800; font-size: 15px; text-align: center; }
 .fr-rival.won { color: var(--lane); }
 .fr-rival.lost { color: #ffb4a8; }
+
+/* How to ride */
+.fr-link { justify-self: center; background: none; border: 0; color: var(--ink-dim); font: 500 14px var(--f-body); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; padding: 4px 10px; }
+.tut { background: linear-gradient(to bottom, rgba(12, 15, 15, 0.2), rgba(12, 15, 15, 0.92) 45%); }
+.tut-card { display: grid; gap: 10px; animation: tut-in 0.35s ease both; }
+.tut-card h2 { margin: 0; font-family: var(--f-sign); font-weight: 900; font-size: 28px; line-height: 1.1; color: var(--chalk); }
+.tut-art { height: 150px; display: grid; place-items: center; }
+@keyframes tut-in { from { opacity: 0; translate: 24px 0; } }
+.tut-sign { background: var(--signboard); border: 3px solid var(--chalk); border-radius: 10px; padding: 8px 18px 12px; min-width: 210px; box-shadow: 0 0 40px rgba(10, 107, 71, 0.45), 0 10px 30px rgba(0, 0, 0, 0.5); animation: tut-approach 1.3s ease-out both; }
+.tut-sign small { display: flex; justify-content: space-between; gap: 14px; font: 700 11px var(--f-sign); color: rgba(242, 244, 238, 0.85); border-bottom: 1px solid rgba(242, 244, 238, 0.5); padding-bottom: 5px; }
+.tut-sign small span[lang] { font-family: var(--f-hindi); }
+.tut-sign b { display: block; text-align: center; font: 900 42px var(--f-sign); color: var(--chalk); margin-top: 6px; }
+@keyframes tut-approach { from { scale: 0.4; opacity: 0; filter: blur(5px); } 60% { opacity: 1; filter: blur(0); } }
+.tut-costs { display: grid; gap: 8px; width: 100%; max-width: 300px; }
+.tut-costs span { display: flex; align-items: baseline; gap: 12px; background: var(--glass); border: 1px solid var(--glass-line); border-radius: 12px; padding: 9px 14px; color: var(--ink); }
+.tut-costs b { font: 800 20px var(--f-sign); color: var(--lane); min-width: 56px; }
+.tut-costs b.bad { color: var(--taillight); }
+.tut-ghosts { position: relative; width: 240px; height: 140px; }
+.tut-ghosts i { position: absolute; bottom: 10px; width: 22px; height: 60px; border-radius: 11px 11px 4px 4px; background: linear-gradient(rgba(220, 226, 230, 0.55), rgba(220, 226, 230, 0.1)); box-shadow: 0 0 22px rgba(220, 226, 230, 0.25); animation: tut-ghost 3s ease-in-out infinite; }
+.tut-ghosts i::after { content: ''; position: absolute; left: 6px; bottom: 6px; width: 10px; height: 6px; border-radius: 3px; background: var(--taillight); box-shadow: 0 0 10px var(--taillight); }
+.tut-ghosts i:nth-child(1) { left: 30px; animation-delay: -1s; }
+.tut-ghosts i:nth-child(2) { left: 110px; bottom: 30px; scale: 0.8; }
+.tut-ghosts i:nth-child(3) { left: 190px; animation-delay: -2s; }
+.tut-ghosts .fr-tag { left: 121px; top: 50px; white-space: nowrap; }
+@keyframes tut-ghost { 50% { translate: 0 -8px; } }
+.tut-dots { display: flex; gap: 6px; justify-content: center; }
+.tut-dots i { width: 22px; height: 4px; border-radius: 2px; background: rgba(242, 244, 238, 0.2); transition: background 0.3s; }
+.tut-dots i.on { background: var(--lane); }
+
+/* First-ride coaching: points at the keypad, never at the answer */
+.fr-coach { position: absolute; left: 50%; bottom: 330px; translate: -50% 0; z-index: 3; white-space: nowrap; padding: 8px 14px; border-radius: 99px; background: rgba(12, 15, 15, 0.78); border: 1px solid rgba(227, 185, 60, 0.6); color: var(--chalk); font: 600 14px var(--f-body); animation: fr-bob 1.4s ease-in-out infinite; }
+.fr-coach::after { content: ''; position: absolute; left: 50%; bottom: -7px; translate: -50% 0; border: 6px solid transparent; border-top-color: rgba(227, 185, 60, 0.6); border-bottom: 0; }
+@keyframes fr-bob { 50% { translate: -50% 4px; } }
+.fr-pad.coach .fr-key:not(.fn) { animation: fr-glow 1.4s ease-in-out infinite; }
+@keyframes fr-glow { 50% { border-color: rgba(227, 185, 60, 0.7); box-shadow: 0 0 14px rgba(227, 185, 60, 0.25); } }
+@media (prefers-reduced-motion: reduce) { .tut-card, .tut-sign, .tut-ghosts i, .fr-coach, .fr-pad.coach .fr-key { animation: none; } }

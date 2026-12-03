@@ -84,6 +84,18 @@ export const Splash = () => {
               'Checking the fog…'
             )}
           </p>
+          {today && (
+            <div className="fr-meter land-meter">
+              <span>
+                {today.ride.twist ? <b className="land-twist">{today.ride.twist.name} · </b> : null}
+                r/{today.community.subreddit} cleared <b>{Math.round(today.community.cleared * 100)}%</b> of the
+                fog
+              </span>
+              <span className="fr-meter-bar">
+                <i style={{ width: `${Math.max(2, Math.round(today.community.cleared * 100))}%` }} />
+              </span>
+            </div>
+          )}
           {streak > 0 && (
             <div className="land-streak">
               <span className="fr-lanes">

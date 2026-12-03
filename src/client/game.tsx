@@ -9,6 +9,8 @@ import '@fontsource/mukta/600.css';
 
 import { StrictMode, createContext, useCallback, useContext, useEffect, useReducer, useRef, useState } from 'react';
 import { FogRoad } from './scene/road';
+import { seenTutorial } from './seen';
+import { Tutorial } from './tutorial';
 import { saveMode, savedMode, type Mode } from './mode';
 import { createRoot } from 'react-dom/client';
 import { ghostProgress, racePosition, riderProgress, type Ghost } from '../shared/ghosts';
@@ -109,11 +111,13 @@ const Riding = ({
   input,
   pos,
   race,
+  coach,
 }: {
   state: RideState;
   input: (key: string) => void;
   pos: { place: number; of: number };
   race: Race;
+  coach: boolean;
 }) => {
   const gate = state.answers[state.gate] !== undefined;
   const recent = state.last && state.now - state.last.at < 700 ? state.last.kind : null;
@@ -152,7 +156,12 @@ const Riding = ({
         <small>KM/H</small>
       </div>
       {recent && <div className={`fr-flash ${recent}`}>{flashText(recent, state)}</div>}
-      <div className="fr-pad">
+      {coach && state.gate === 0 && (
+        <div className="fr-coach" role="status">
+          {state.typed ? 'Keep going, the sign is still coming' : 'Type the answer on the keypad'}
+        </div>
+      )}
+      <div className={`fr-pad${coach && state.gate === 0 ? ' coach' : ''}`}>
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
           <button key={d} type="button" className="fr-key" onPointerDown={() => input(d)}>
             {d}
@@ -265,7 +274,7 @@ export const CommunityMeter = ({ c, gained = 0 }: { c: Community; gained?: numbe
   );
 };
 
-const Start = ({ today, onStart }: { today: TodayResponse; onStart: () => void }) => {
+const Start = ({ today, onStart, onHowTo }: { today: TodayResponse; onStart: () => void; onHowTo: () => void }) => {
   const { ride, attempt, mine } = today;
   return (
     <div className="fr-panel">
@@ -296,6 +305,9 @@ const Start = ({ today, onStart }: { today: TodayResponse; onStart: () => void }
       <Streak days={today.streak} />
       <button type="button" className={`fr-btn${attempt === 'open' ? '' : ' quiet'}`} onClick={onStart}>
         {attempt === 'open' ? 'Start ranked ride' : 'Practice ride'}
+      </button>
+      <button type="button" className="fr-link" onClick={onHowTo}>
+        How to ride
       </button>
     </div>
   );
@@ -399,6 +411,9 @@ const App = () => {
     setMode(next);
   };
   const [ranked, setRanked] = useState<Promise<boolean>>(() => Promise.resolve(false));
+  // 'first': shown before a new rider's first ride; 'again': opened from the link.
+  const [tut, setTut] = useState<'first' | 'again' | null>(null);
+  const [coach, setCoach] = useState(false);
 
   useEffect(() => {
     getJson<TodayResponse>('/api/today')
@@ -407,6 +422,10 @@ const App = () => {
   }, []);
 
   const start = () => {
+    if (runKey === 0 && !seenTutorial() && tut === null) {
+      setTut('first');
+      return;
+    }
     if (today?.attempt === 'open') {
       setRanked(
         getJson<StartResponse>('/api/start', { method: 'POST' })
@@ -449,11 +468,21 @@ const App = () => {
               >
                 {mode === 'dawn' ? '☾' : '☀'}
               </button>
-              <Start today={today} onStart={start} />
+              {tut === null && <Start today={today} onStart={start} onHowTo={() => setTut('again')} />}
+              {tut === 'first' && (
+                <Tutorial
+                  cta={today.attempt === 'open' ? 'Start ranked ride' : 'Start ride'}
+                  onDone={() => {
+                    setCoach(true);
+                    start();
+                  }}
+                />
+              )}
+              {tut === 'again' && <Tutorial cta="Got it" onDone={() => setTut(null)} />}
             </>
           )}
           {runKey > 0 && (
-            <RideSession key={runKey} mode={mode} field={today} ranked={ranked} onScored={onScored} onAgain={start} />
+            <RideSession key={runKey} mode={mode} field={today} ranked={ranked} onScored={onScored} onAgain={start} coach={coach && runKey === 1} />
           )}
         </RideContext.Provider>
       )}
@@ -469,7 +498,9 @@ const RideSession = ({
   ranked,
   onScored,
   onAgain,
+  coach,
 }: {
+  coach: boolean;
   mode: Mode;
   field: Field;
   ranked: Promise<boolean>;
@@ -537,7 +568,7 @@ const RideSession = ({
       {done ? (
         <Finish state={state} submit={submit} onAgain={onAgain} ghosts={field.ghosts} />
       ) : (
-        <Riding state={state} input={input} pos={pos} race={race} />
+        <Riding state={state} input={input} pos={pos} race={race} coach={coach} />
       )}
     </>
   );

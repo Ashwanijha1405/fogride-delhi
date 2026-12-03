@@ -31,3 +31,6 @@
 }
 @media (max-height: 360px) { .land-title .en { font-size: 30px; } .land-title .hi { font-size: 17px; } }
 @media (prefers-reduced-motion: reduce) { .grain::after { animation: none; } }
+
+.land-meter { font-size: 13px; max-width: 340px; width: 100%; margin: 0 auto; text-align: center; }
+.land-twist { color: var(--sodium, #f2a93b); font-weight: 600; }
