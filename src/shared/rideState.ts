@@ -65,15 +65,27 @@ const advance = (s: RideState, result: GateResult, now: number): RideState => {
   };
 };
 
-export const rideReducer = (s: RideState, a: RideAction): RideState => {
+// Every gate whose time ran out before `now` is a miss at its own deadline. Doing
+// this on every timed action makes the result depend only on the inputs, not on
+// when the client's tick happened to fire, so the server's replay matches exactly.
+const expire = (s: RideState, now: number): RideState => {
+  let next = s;
+  while (next.phase === 'riding' && now >= next.gateStartedAt + GATE_TIME_MS) {
+    next = advance(next, 'miss', next.gateStartedAt + GATE_TIME_MS);
+  }
+  return next;
+};
+
+export const rideReducer = (prev: RideState, a: RideAction): RideState => {
+  if (prev.phase === 'done') return prev;
+  if (a.type === 'clear') return { ...prev, typed: '' };
+  const s = expire(prev, a.now);
   if (s.phase === 'done') return s;
   switch (a.type) {
-    case 'clear':
-      return { ...s, typed: '' };
+    case 'tick':
+      return { ...s, now: a.now };
     case 'skip':
       return advance(s, 'miss', a.now);
-    case 'tick':
-      return a.now - s.gateStartedAt >= GATE_TIME_MS ? advance(s, 'miss', a.now) : { ...s, now: a.now };
     case 'digit': {
       const answer = s.answers[s.gate] ?? -1;
       const typed = (s.typed + a.digit).replace(/^0+(?=\d)/, '');
@@ -91,6 +103,19 @@ export const rideReducer = (s: RideState, a: RideAction): RideState => {
       return { ...s, typed, now: a.now };
     }
   }
+};
+
+// A recorded ride: [ms since start, key], key is a digit, 'c' (clear) or 's' (skip).
+export type InputLog = [number, string][];
+
+export const actionFor = ([t, k]: [number, string]): RideAction =>
+  k === 'c' ? { type: 'clear' } : k === 's' ? { type: 'skip', now: t } : { type: 'digit', digit: k, now: t };
+
+// Rebuilds a whole ride from its input log, the way the server checks a score.
+export const replay = (ride: Ride, log: InputLog): RideState => {
+  let s = startRide(ride, 0);
+  for (const entry of log) s = rideReducer(s, actionFor(entry));
+  return rideReducer(s, { type: 'tick', now: (ride.gates.length + 1) * GATE_TIME_MS });
 };
 
 export const missCount = (s: RideState) => s.results.filter((r) => r === 'miss').length;

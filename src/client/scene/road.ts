@@ -355,8 +355,10 @@ export class FogRoad {
 
   // ---- inputs from React ----
 
-  setSign(s: SignState) {
-    this.paint(this.sign, s);
+  // null once the last sign is behind you: the road ahead is empty.
+  setSign(s: SignState | null) {
+    this.sign.group.visible = s !== null;
+    if (s) this.paint(this.sign, s);
   }
 
   // The current sign was answered or missed: fly a copy of it past the rider.

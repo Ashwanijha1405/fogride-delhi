@@ -1,7 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateRide } from './ride.ts';
-import { GATE_TIME_MS, SPEED, finalTimeMs, rideReducer, rightCount, startRide, type RideState } from './rideState.ts';
+import {
+  GATE_TIME_MS,
+  SPEED,
+  actionFor,
+  finalTimeMs,
+  replay,
+  rideReducer,
+  rightCount,
+  startRide,
+  type InputLog,
+  type RideState,
+} from './rideState.ts';
 
 const ride = generateRide('2026-12-02');
 const type = (s: RideState, text: string, now: number) =>
@@ -40,4 +51,32 @@ test('a perfect ride finishes with 15 right and no penalties', () => {
   assert.equal(s.phase, 'done');
   assert.equal(rightCount(s), 15);
   assert.equal(finalTimeMs(s), 30000);
+});
+
+test('a late tick misses every expired gate at its own deadline', () => {
+  const s1 = rideReducer(startRide(ride, 0), { type: 'tick', now: GATE_TIME_MS * 2 + 500 });
+  assert.deepEqual(s1.results, ['miss', 'miss']);
+  assert.deepEqual(s1.splits, [GATE_TIME_MS, GATE_TIME_MS * 2]);
+});
+
+test('replaying an input log gives the same state no matter how often the client ticked', () => {
+  const log: InputLog = [];
+  ride.gates.forEach((g, i) => {
+    if (i === 3) return; // let gate 4 time out
+    const base = i * 2500 + (i > 3 ? 4500 : 0);
+    if (i === 5) log.push([base + 300, '9'], [base + 320, 'c']);
+    [...String(g.answer)].forEach((d, j) => log.push([base + 900 + j * 120, d]));
+  });
+  let live = startRide(ride, 0);
+  let t = 0;
+  for (const entry of log) {
+    for (; t < entry[0]; t += 100) live = rideReducer(live, { type: 'tick', now: t });
+    live = rideReducer(live, actionFor(entry));
+  }
+  const server = replay(ride, log);
+  assert.equal(server.phase, 'done');
+  assert.deepEqual(server.splits, live.splits);
+  assert.deepEqual(server.results, live.results);
+  assert.equal(finalTimeMs(server), finalTimeMs(live));
+  assert.equal(server.results[3], 'miss');
 });

@@ -6,19 +6,20 @@ import '@fontsource/overpass/900.css';
 import '@fontsource/mukta/400.css';
 import '@fontsource/mukta/600.css';
 
-import { StrictMode, useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { StrictMode, createContext, useCallback, useContext, useEffect, useReducer, useRef, useState } from 'react';
 import { FogRoad } from './scene/road';
 import { createRoot } from 'react-dom/client';
-import type { TodayResponse } from '../shared/api';
+import type { Board, ScoreRequest, ScoreResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
 import { GATE_COUNT, type Ride } from '../shared/ride';
 import {
   GATE_TIME_MS,
   SPEED,
+  actionFor,
   finalTimeMs,
   rideReducer,
   rightCount,
   startRide,
-  type RideAction,
+  type InputLog,
   type RideState,
 } from '../shared/rideState';
 
@@ -42,29 +43,19 @@ const FLASH_TEXT: Record<'right' | 'wrong' | 'miss', string> = {
   miss: 'Missed the sign',
 };
 
-const Riding = ({ ride, state, dispatch }: { ride: Ride; state: RideState; dispatch: (a: RideAction) => void }) => {
-  const gate = ride.gates[state.gate];
+const Riding = ({ state, input }: { state: RideState; input: (key: string) => void }) => {
+  const gate = state.answers[state.gate] !== undefined;
   const recent = state.last && state.now - state.last.at < 700 ? state.last.kind : null;
-
-  const press = useCallback(
-    (key: string) => {
-      const now = performance.now();
-      if (key === 'clear') dispatch({ type: 'clear' });
-      else if (key === 'skip') dispatch({ type: 'skip', now });
-      else dispatch({ type: 'digit', digit: key, now });
-    },
-    [dispatch]
-  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (/^\d$/.test(e.key)) press(e.key);
-      else if (e.key === 'Backspace' || e.key === 'Delete') press('clear');
-      else if (e.key === 'Escape') press('skip');
+      if (/^\d$/.test(e.key)) input(e.key);
+      else if (e.key === 'Backspace' || e.key === 'Delete') input('c');
+      else if (e.key === 'Escape') input('s');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [press]);
+  }, [input]);
 
   if (!gate) return null;
   return (
@@ -73,9 +64,7 @@ const Riding = ({ ride, state, dispatch }: { ride: Ride; state: RideState; dispa
         <Lanes results={state.results} current={state.gate} />
         <span className="fr-clock">{clock(state.now - state.startedAt)}</span>
       </div>
-      <p className="fr-sr" aria-live="polite">
-        {gate.text} = {state.typed}
-      </p>
+      <SignReader state={state} />
       <div className="fr-speed">
         <b>{state.speed}</b>
         <small>KM/H</small>
@@ -83,61 +72,172 @@ const Riding = ({ ride, state, dispatch }: { ride: Ride; state: RideState; dispa
       {recent && <div className={`fr-flash ${recent}`}>{FLASH_TEXT[recent]}</div>}
       <div className="fr-pad">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-          <button key={d} type="button" className="fr-key" onPointerDown={() => press(d)}>
+          <button key={d} type="button" className="fr-key" onPointerDown={() => input(d)}>
             {d}
           </button>
         ))}
-        <button type="button" className="fr-key fn" onPointerDown={() => press('clear')}>Clear</button>
-        <button type="button" className="fr-key" onPointerDown={() => press('0')}>0</button>
-        <button type="button" className="fr-key fn" onPointerDown={() => press('skip')}>Skip</button>
+        <button type="button" className="fr-key fn" onPointerDown={() => input('c')}>Clear</button>
+        <button type="button" className="fr-key" onPointerDown={() => input('0')}>0</button>
+        <button type="button" className="fr-key fn" onPointerDown={() => input('s')}>Skip</button>
       </div>
     </>
   );
 };
 
-const Start = ({ ride, onStart }: { ride: Ride; onStart: () => void }) => (
-  <div className="fr-panel">
-    <p className="fr-dim">Fog Ride #{ride.day}</p>
-    <h1>{ride.route.en}</h1>
-    <p>
-      {ride.fog} today. {GATE_COUNT} signs to {ride.finish.en}. Type each answer before the sign reaches you. Right answers
-      speed you up and clear the fog.
+// Screen readers hear the current sign; the 3D canvas is hidden from them.
+const SignReader = ({ state }: { state: RideState }) => {
+  const ride = useRideContext();
+  const gate = ride.gates[state.gate];
+  return gate ? (
+    <p className="fr-sr" aria-live="polite">
+      {gate.text} = {state.typed}
     </p>
-    <button type="button" className="fr-btn" onClick={onStart}>Start ride</button>
-  </div>
-);
+  ) : null;
+};
 
-const Finish = ({ ride, state, onAgain }: { ride: Ride; state: RideState; onAgain: () => void }) => (
-  <div className="fr-panel">
-    <p className="fr-dim">Fog Ride #{ride.day} · {ride.route.en}</p>
-    <div className="fr-result">
-      <div>
-        <b>{seconds(finalTimeMs(state))}s</b>
-        <Lanes results={state.results} current={-1} />
-        <span>
-          {rightCount(state)} of {GATE_COUNT} signs, {state.wrongs} wrong {state.wrongs === 1 ? 'try' : 'tries'}
-        </span>
+const ordinal = (n: number) => {
+  const tail = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${tail}`;
+};
+
+const BoardList = ({ board }: { board: Board }) => {
+  if (board.total === 0) return null;
+  const shown = board.top.slice(0, 5);
+  const meOutside = board.me && !shown.some((r) => r.rank === board.me?.rank);
+  const row = (r: Standing) => {
+    const me = board.me?.name === r.name;
+    return (
+      <div key={r.rank} className={`fr-row${me ? ' me' : ''}`}>
+        <span>{r.rank}</span>
+        <span>{me ? 'You' : `u/${r.name}`}</span>
+        <span className="t">{seconds(r.ms)} s</span>
       </div>
+    );
+  };
+  return (
+    <div className="fr-board">
+      <div className="fr-board-head">
+        <span>Today's riders</span>
+        <b>{board.me ? `You're ${ordinal(board.me.rank)} of ${board.total}` : `${board.total} ranked`}</b>
+      </div>
+      {shown.map(row)}
+      {meOutside && board.me && (
+        <>
+          {board.me.rank > 6 && <div className="fr-row gap"><span /><span>⋯</span><span /></div>}
+          {row(board.me)}
+        </>
+      )}
     </div>
-    <p className="fr-dim">Scores, the leaderboard and ghost riders arrive in step 5.</p>
-    <button type="button" className="fr-btn quiet" onClick={onAgain}>Ride again</button>
-  </div>
-);
+  );
+};
+
+const Streak = ({ days }: { days: number }) =>
+  days > 0 ? <p className="fr-note"><span className="fr-streak">🔥 {days}-day streak</span></p> : null;
+
+const Start = ({ today, onStart }: { today: TodayResponse; onStart: () => void }) => {
+  const { ride, attempt, mine } = today;
+  return (
+    <div className="fr-panel">
+      <p className="fr-dim">Fog Ride #{ride.day}</p>
+      <h1>{ride.route.en}</h1>
+      {mine ? (
+        <>
+          <div className="fr-result">
+            <div>
+              <b>{seconds(mine.ms)}s</b>
+              <Lanes results={mine.results} current={-1} />
+              <span className="fr-score">Today's ranked ride is done. Come back tomorrow for a new road.</span>
+            </div>
+          </div>
+          <BoardList board={today.board} />
+        </>
+      ) : (
+        <p>
+          {ride.fog} today. {GATE_COUNT} signs to {ride.finish.en}. Type each answer before the sign reaches you. Right
+          answers speed you up and clear the fog.
+        </p>
+      )}
+      {attempt === 'open' && <p className="fr-dim">Your first ride today counts for the leaderboard. One ranked ride a day.</p>}
+      {attempt === 'used' && !mine && <p className="fr-dim">Your ranked ride today was started but not finished. Practice rides don't count.</p>}
+      {attempt === 'none' && <p className="fr-dim">Log in to Reddit to get on the leaderboard. You can still ride.</p>}
+      <Streak days={today.streak} />
+      <button type="button" className={`fr-btn${attempt === 'open' ? '' : ' quiet'}`} onClick={onStart}>
+        {attempt === 'open' ? 'Start ranked ride' : 'Practice ride'}
+      </button>
+    </div>
+  );
+};
+
+type Submit = { status: 'practice' } | { status: 'sending' } | { status: 'done'; res: ScoreResponse } | { status: 'failed' };
+
+const Finish = ({ state, submit, onAgain }: { state: RideState; submit: Submit; onAgain: () => void }) => {
+  const ride = useRideContext();
+  const res = submit.status === 'done' ? submit.res : null;
+  const ms = res?.ranked ? res.mine.ms : finalTimeMs(state);
+  return (
+    <div className="fr-panel">
+      <p className="fr-dim">Fog Ride #{ride.day} · {ride.route.en}</p>
+      <div className="fr-result">
+        <div>
+          <b>{seconds(ms)}s</b>
+          <Lanes results={state.results} current={-1} />
+          <span className="fr-score">
+            {rightCount(state)} of {GATE_COUNT} signs, {state.wrongs} wrong {state.wrongs === 1 ? 'try' : 'tries'}
+          </span>
+        </div>
+      </div>
+      {submit.status === 'sending' && <p className="fr-note">Checking your ride…</p>}
+      {submit.status === 'failed' && <p className="fr-note">Couldn't reach the server, so this ride wasn't ranked.</p>}
+      {submit.status === 'practice' && <p className="fr-note">Practice ride, not ranked.</p>}
+      {res && !res.ranked && <p className="fr-note">Not ranked: {res.reason}.</p>}
+      {res && <BoardList board={res.board} />}
+      {res?.ranked && <Streak days={res.streak} />}
+      <button type="button" className="fr-btn quiet" onClick={onAgain}>Practice ride</button>
+    </div>
+  );
+};
+
+const RideContext = createContext<Ride | null>(null);
+const useRideContext = () => {
+  const ride = useContext(RideContext);
+  if (!ride) throw new Error('RideContext missing');
+  return ride;
+};
+
+const getJson = async <T,>(url: string, init?: RequestInit): Promise<T> => {
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as T;
+};
 
 const App = () => {
-  const [ride, setRide] = useState<Ride | null>(null);
+  const [today, setToday] = useState<TodayResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [runKey, setRunKey] = useState(0);
+  const [ranked, setRanked] = useState<Promise<boolean>>(() => Promise.resolve(false));
 
   useEffect(() => {
-    fetch('/api/today')
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data: TodayResponse) => setRide(data.ride))
+    getJson<TodayResponse>('/api/today')
+      .then(setToday)
       .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Unknown error'));
   }, []);
+
+  const start = () => {
+    if (today?.attempt === 'open') {
+      setRanked(
+        getJson<StartResponse>('/api/start', { method: 'POST' })
+          .then((r) => r.ranked)
+          .catch(() => false)
+      );
+      setToday({ ...today, attempt: 'used' });
+    } else {
+      setRanked(Promise.resolve(false));
+    }
+    setRunKey((k) => k + 1);
+  };
+
+  const onScored = (res: ScoreResponse) =>
+    setToday((t) => (t ? { ...t, board: res.board, ...(res.ranked ? { mine: res.mine, streak: res.streak } : {}) } : t));
 
   return (
     <div className="fr">
@@ -146,35 +246,87 @@ const App = () => {
           <p>Today's ride didn't load ({error}). Close and reopen the post to try again.</p>
         </div>
       )}
-      {!error && !ride && (
+      {!error && !today && (
         <div className="fr-panel">
           <p className="fr-dim">Loading today's ride…</p>
         </div>
       )}
-      {ride && runKey === 0 && <Start ride={ride} onStart={() => setRunKey(1)} />}
-      {ride && runKey > 0 && <RideSession key={runKey} ride={ride} onAgain={() => setRunKey((k) => k + 1)} />}
+      {today && (
+        <RideContext.Provider value={today.ride}>
+          {runKey === 0 && <Start today={today} onStart={start} />}
+          {runKey > 0 && (
+            <RideSession key={runKey} ranked={ranked} onScored={onScored} onAgain={start} />
+          )}
+        </RideContext.Provider>
+      )}
     </div>
   );
 };
 
-// Mounted the moment the rider taps Start, so the clock starts then.
-const RideSession = ({ ride, onAgain }: { ride: Ride; onAgain: () => void }) => {
-  const [state, dispatch] = useReducer(rideReducer, ride, (r) => startRide(r, performance.now()));
+// Mounted the moment the rider taps Start, so the clock starts then. Times are
+// whole ms since Start, the same numbers the server replays.
+const RideSession = ({
+  ranked,
+  onScored,
+  onAgain,
+}: {
+  ranked: Promise<boolean>;
+  onScored: (res: ScoreResponse) => void;
+  onAgain: () => void;
+}) => {
+  const ride = useRideContext();
+  const [t0] = useState(() => performance.now());
+  const log = useRef<InputLog>([]);
+  const [state, dispatch] = useReducer(rideReducer, ride, (r) => startRide(r, 0));
+  const [submit, setSubmit] = useState<Submit>({ status: 'sending' });
+
+  const input = useCallback(
+    (key: string) => {
+      const entry: [number, string] = [Math.round(performance.now() - t0), key];
+      log.current.push(entry);
+      dispatch(actionFor(entry));
+    },
+    [t0]
+  );
 
   useEffect(() => {
     if (state.phase !== 'riding') return;
-    const id = window.setInterval(() => dispatch({ type: 'tick', now: performance.now() }), 100);
+    const id = window.setInterval(() => dispatch({ type: 'tick', now: Math.round(performance.now() - t0) }), 100);
     return () => window.clearInterval(id);
-  }, [state.phase]);
+  }, [state.phase, t0]);
+
+  const done = state.phase === 'done';
+  useEffect(() => {
+    if (!done) return;
+    let live = true;
+    void (async () => {
+      if (!(await ranked)) {
+        if (live) setSubmit({ status: 'practice' });
+        return;
+      }
+      try {
+        const body: ScoreRequest = { log: log.current };
+        const res = await getJson<ScoreResponse>('/api/score', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        onScored(res);
+        if (live) setSubmit({ status: 'done', res });
+      } catch {
+        if (live) setSubmit({ status: 'failed' });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- submit exactly once, when the ride ends
+  }, [done]);
 
   return (
     <>
       <RoadView ride={ride} state={state} />
-      {state.phase === 'done' ? (
-        <Finish ride={ride} state={state} onAgain={onAgain} />
-      ) : (
-        <Riding ride={ride} state={state} dispatch={dispatch} />
-      )}
+      {done ? <Finish state={state} submit={submit} onAgain={onAgain} /> : <Riding state={state} input={input} />}
     </>
   );
 };
@@ -214,7 +366,7 @@ const RoadView = ({ ride, state }: { ride: Ride; state: RideState }) => {
       shownGate.current = state.gate;
     }
     const gate = ride.gates[state.gate];
-    if (gate) road.setSign({ gate, typed: state.typed, result: null });
+    road.setSign(gate ? { gate, typed: state.typed, result: null } : null);
   }, [ride, state.gate, state.typed, state.results, fontsReady]);
 
   useEffect(() => {

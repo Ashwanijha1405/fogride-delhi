@@ -1,0 +1,108 @@
+import { redis } from '@devvit/web/server';
+import type { Board, RunSummary, ScoreResponse } from '../../shared/api';
+import { checkRun } from '../../shared/check';
+import { utcDateKey, type Ride } from '../../shared/ride';
+import { finalTimeMs, rightCount, type GateResult } from '../../shared/rideState';
+
+// Redis layout, all per ride date (YYYY-MM-DD):
+//   att:{date}    hash  user -> server ms when their ranked ride started (one per day)
+//   lb:{date}     zset  user -> final ms, lowest first
+//   runs:{date}   hash  user -> StoredRun JSON (splits feed the ghost riders)
+//   streak:{user} hash  last -> date of last ranked ride, count -> days in a row
+const key = {
+  att: (date: string) => `att:${date}`,
+  lb: (date: string) => `lb:${date}`,
+  runs: (date: string) => `runs:${date}`,
+  streak: (user: string) => `streak:${user}`,
+};
+
+type StoredRun = { ms: number; right: number; wrongs: number; res: string; s: number[] };
+
+const toSummary = (r: StoredRun): RunSummary => ({
+  ms: r.ms,
+  right: r.right,
+  wrongs: r.wrongs,
+  results: [...r.res].map((c): GateResult => (c === 'r' ? 'right' : 'miss')),
+});
+
+const prevDay = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+
+export const getBoard = async (date: string, user: string | null): Promise<Board> => {
+  const [top, total, myMs, myRank] = await Promise.all([
+    redis.zRange(key.lb(date), 0, 9, { by: 'rank' }),
+    redis.zCard(key.lb(date)),
+    user ? redis.zScore(key.lb(date), user) : undefined,
+    user ? redis.zRank(key.lb(date), user) : undefined,
+  ]);
+  return {
+    top: top.map((m, i) => ({ rank: i + 1, name: m.member, ms: m.score })),
+    total,
+    me: user && myMs !== undefined && myRank !== undefined ? { rank: myRank + 1, name: user, ms: myMs } : null,
+  };
+};
+
+export const getMine = async (date: string, user: string): Promise<RunSummary | null> => {
+  const raw = await redis.hGet(key.runs(date), user);
+  return raw ? toSummary(JSON.parse(raw) as StoredRun) : null;
+};
+
+export const hasAttempt = async (date: string, user: string) =>
+  (await redis.hGet(key.att(date), user)) !== undefined;
+
+// Days in a row, still alive if the last ranked ride was today or yesterday.
+export const getStreak = async (user: string): Promise<number> => {
+  const s = await redis.hGetAll(key.streak(user));
+  const today = utcDateKey(new Date());
+  return s.last === today || s.last === prevDay(today) ? Number(s.count ?? 0) : 0;
+};
+
+// Claims the day's one ranked ride. False if it was already used.
+export const startAttempt = async (date: string, user: string) =>
+  (await redis.hSetNX(key.att(date), user, String(Date.now()))) === 1;
+
+const bumpStreak = async (date: string, user: string) => {
+  if (date !== utcDateKey(new Date())) return; // replaying an old day's post keeps the streak as it is
+  const s = await redis.hGetAll(key.streak(user));
+  if (s.last === date) return;
+  const count = s.last === prevDay(date) ? Number(s.count ?? 0) + 1 : 1;
+  await redis.hSet(key.streak(user), { last: date, count: String(count) });
+};
+
+export const submitRun = async (date: string, user: string, ride: Ride, log: unknown): Promise<ScoreResponse> => {
+  const notRanked = async (reason: string): Promise<ScoreResponse> => ({
+    type: 'score',
+    ranked: false,
+    reason,
+    board: await getBoard(date, user),
+  });
+
+  const startedAt = await redis.hGet(key.att(date), user);
+  if (!startedAt) return notRanked('no ranked ride started');
+
+  const check = checkRun(ride, log, Date.now() - Number(startedAt));
+  if (!check.ok) {
+    console.warn(`rejected run ${date} ${user}: ${check.reason}`);
+    return notRanked(check.reason);
+  }
+
+  const st = check.state;
+  const run: StoredRun = {
+    ms: Math.round(finalTimeMs(st)),
+    right: rightCount(st),
+    wrongs: st.wrongs,
+    res: st.results.map((r) => (r === 'right' ? 'r' : 'm')).join(''),
+    s: st.splits.map(Math.round),
+  };
+  // hSetNX is the guard: a second submit of the same day changes nothing.
+  if ((await redis.hSetNX(key.runs(date), user, JSON.stringify(run))) !== 1) return notRanked('already ranked today');
+  await redis.zAdd(key.lb(date), { member: user, score: run.ms });
+  await bumpStreak(date, user);
+
+  return {
+    type: 'score',
+    ranked: true,
+    mine: toSummary(run),
+    board: await getBoard(date, user),
+    streak: await getStreak(user),
+  };
+};

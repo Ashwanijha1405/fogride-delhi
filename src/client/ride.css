@@ -97,3 +97,15 @@
 .fr-result .fr-lanes i { width: 14px; height: 5px; }
 
 @media (prefers-reduced-motion: reduce) { .fr-sign, .fr-fog { transition: none; } .fr-sign.wrong { animation: none; } }
+
+/* finish board, from the locked design */
+.fr-score { font-family: var(--f-sign); font-weight: 600; font-size: 15px; text-align: center; }
+.fr-board { background: rgba(12, 15, 15, 0.84); border: 1px solid var(--glass-line); border-radius: 16px; padding: 10px 12px; display: grid; gap: 2px; backdrop-filter: blur(6px); }
+.fr-board-head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; color: var(--ink-dim); padding: 0 6px 4px; }
+.fr-board-head b { color: var(--ink); font-weight: 600; }
+.fr-row { display: grid; grid-template-columns: 26px 1fr auto; gap: 8px; font-size: 15px; padding: 2px 6px; border-radius: 8px; font-variant-numeric: tabular-nums; }
+.fr-row .t { font-family: var(--f-sign); font-weight: 600; }
+.fr-row.me { background: rgba(242, 163, 58, 0.16); color: var(--sodium); font-weight: 600; }
+.fr-row.gap { color: var(--ink-dim); padding-top: 0; padding-bottom: 0; line-height: 1; }
+.fr-note { font-family: var(--f-sign); font-size: 13px; color: var(--ink-dim); text-align: center; }
+.fr-streak { color: var(--sodium); font-weight: 600; }
