@@ -120,6 +120,23 @@ const LOOKS: Record<Mode, Look> = {
   dawn: { fog: 0xc9b99a, sky: ['#8fa2a6', '#d9c7a5'], hemi: [0xfff0d8, 0x5a4e40, 1.15], head: 4, sun: 2.2, lamp: 0.06, exposure: 1.0, ghost: 0x3e4548, ghostOpacity: 0.5, far: [0x9a8a72, 0.42], fogMul: 0.7 },
 };
 
+const mixHex = (a: number, b: number, t: number) => new THREE.Color(a).lerp(new THREE.Color(b), t).getHex();
+const mixCss = (a: string, b: string, t: number) => `#${new THREE.Color(a).lerp(new THREE.Color(b), t).getHexString()}`;
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const mixLook = (a: Look, b: Look, t: number): Look => ({
+  fog: mixHex(a.fog, b.fog, t),
+  sky: [mixCss(a.sky[0], b.sky[0], t), mixCss(a.sky[1], b.sky[1], t)],
+  hemi: [mixHex(a.hemi[0], b.hemi[0], t), mixHex(a.hemi[1], b.hemi[1], t), mix(a.hemi[2], b.hemi[2], t)],
+  head: mix(a.head, b.head, t),
+  sun: mix(a.sun, b.sun, t),
+  lamp: mix(a.lamp, b.lamp, t),
+  exposure: mix(a.exposure, b.exposure, t),
+  ghost: mixHex(a.ghost, b.ghost, t),
+  ghostOpacity: mix(a.ghostOpacity, b.ghostOpacity, t),
+  far: [mixHex(a.far[0], b.far[0], t), mix(a.far[1], b.far[1], t)],
+  fogMul: mix(a.fogMul, b.fogMul, t),
+});
+
 type Sign = { group: THREE.Group; canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; mat: THREE.MeshBasicMaterial };
 
 export class FogRoad {
@@ -167,6 +184,8 @@ export class FogRoad {
     new THREE.SpriteMaterial({ map: this.sunTexture(), depthWrite: false, transparent: true, fog: false })
   );
   private lampHeadMats: THREE.MeshBasicMaterial[] = [];
+  private dawnFrom: Look | null = null;
+  private dawnStart = 0;
   private farMat = new THREE.MeshBasicMaterial({
     map: new THREE.CanvasTexture(makeCanvas(2048, 512, (g, w, h) => drawFarSkyline(g, w, h))),
     transparent: true,
@@ -445,7 +464,17 @@ export class FogRoad {
   }
 
   setMode(mode: Mode) {
-    const L = LOOKS[mode];
+    this.dawnFrom = null;
+    this.applyLook(LOOKS[mode]);
+  }
+
+  // The finish: whatever the hour, dawn breaks over the road in a few seconds.
+  dawnBreak() {
+    this.dawnFrom = this.look;
+    this.dawnStart = performance.now();
+  }
+
+  private applyLook(L: Look) {
     this.look = L;
     this.fog.color.setHex(L.fog);
     const g = this.skyCanvas.getContext('2d');
@@ -465,7 +494,8 @@ export class FogRoad {
     this.hemi.intensity = L.hemi[2] * Math.PI;
     this.head.intensity = L.head;
     this.sun.intensity = L.sun * Math.PI;
-    this.sunDisc.visible = L.sun > 0;
+    this.sunDisc.visible = L.sun > 0.01;
+    this.sunDisc.material.opacity = Math.min(1, L.sun / 2);
     for (const l of this.lights) l.intensity = 30 * L.lamp;
     for (const m of this.lampHeadMats) m.color.setHex(L.lamp > 0.5 ? 0xffd9a0 : 0x8a8478);
     for (const gh of this.ghosts) gh.mat.color.setHex(L.ghost);
@@ -673,6 +703,13 @@ export class FogRoad {
     }
 
     this.moveGhosts(now, dt);
+
+    if (this.dawnFrom) {
+      const t = Math.min(1, (now - this.dawnStart) / 3500);
+      const from = this.dawnFrom;
+      this.applyLook(mixLook(from, LOOKS.dawn, t * t * (3 - 2 * t)));
+      this.dawnFrom = t < 1 ? from : null;
+    }
 
     this.camera.position.y = 1.45 + Math.sin(now / 110) * 0.012 * (this.speed / 11);
     this.renderer.render(this.scene, this.camera);

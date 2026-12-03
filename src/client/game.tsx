@@ -522,6 +522,11 @@ const RoadView = ({
     roadRef.current?.setMode(mode);
   }, [mode]);
 
+  const finished = state.phase === 'done';
+  useEffect(() => {
+    if (finished) roadRef.current?.dawnBreak();
+  }, [finished]);
+
   useEffect(() => {
     roadRef.current?.setGhostLeads(
       leads,
