@@ -5,7 +5,7 @@ import type { Gate } from '../../shared/ride';
 import type { Mode } from '../mode';
 import { drawFarSkyline } from './skyline';
 
-export type SignState = { gate: Gate; typed: string; result: 'right' | 'wrong' | null };
+export type SignState = { gate: Gate; typed: string; result: 'right' | 'wrong' | null; golden?: boolean };
 
 const rng = (seed: number) => {
   let s = seed;
@@ -37,16 +37,26 @@ const srgb = <T extends THREE.Texture>(t: T): T => {
 };
 
 const drawSign = (g: CanvasRenderingContext2D, w: number, h: number, s: SignState | null) => {
+  const gold = s?.golden === true;
+  const ink = gold ? '#22180a' : '#F2F4EE';
   g.clearRect(0, 0, w, h);
   roundRect(g, 0, 0, w, h, 34);
-  g.fillStyle = '#0A6B47';
+  if (gold) {
+    const metal = g.createLinearGradient(0, 0, w, h);
+    metal.addColorStop(0, '#f6d26a');
+    metal.addColorStop(0.5, '#d9a22e');
+    metal.addColorStop(1, '#b07a16');
+    g.fillStyle = metal;
+  } else {
+    g.fillStyle = '#0A6B47';
+  }
   g.fill();
   roundRect(g, 18, 18, w - 36, h - 36, 24);
   g.lineWidth = 8;
-  g.strokeStyle = '#F2F4EE';
+  g.strokeStyle = ink;
   g.stroke();
   if (!s) return;
-  g.fillStyle = '#F2F4EE';
+  g.fillStyle = ink;
   g.textBaseline = 'alphabetic';
   g.font = '600 62px Mukta, "Nirmala UI", sans-serif';
   g.textAlign = 'left';
@@ -55,18 +65,18 @@ const drawSign = (g: CanvasRenderingContext2D, w: number, h: number, s: SignStat
   g.textAlign = 'center';
   g.fillText(s.gate.sign.en, 610, 120, 400);
   g.textAlign = 'right';
-  g.fillText(`${s.gate.km} KM`, 970, 120);
+  g.fillText(gold ? '−3 S' : s.gate.plus !== undefined ? 'TOLL' : `${s.gate.km} KM`, 970, 120);
   g.fillRect(18, 160, w - 36, 8);
   g.textAlign = 'center';
   g.font = '900 196px Overpass, Arial, sans-serif';
   g.fillText(s.gate.text, w / 2, 370, w - 80);
   g.font = '800 104px Overpass, Arial, sans-serif';
-  g.fillStyle = s.result === 'right' ? '#E3B93C' : '#F2F4EE';
+  g.fillStyle = s.result === 'right' ? (gold ? '#0A6B47' : '#E3B93C') : ink;
   g.fillText(s.result === 'right' ? String(s.gate.answer) : s.typed, w / 2, 494);
-  g.fillStyle = 'rgba(242,244,238,.5)';
+  g.fillStyle = gold ? 'rgba(34,24,10,.5)' : 'rgba(242,244,238,.5)';
   for (let x = w / 2 - 130; x < w / 2 + 130; x += 26) g.fillRect(x, 512, 14, 5);
   const sheen = g.createLinearGradient(0, 0, w, h);
-  sheen.addColorStop(0, 'rgba(255,240,200,.16)');
+  sheen.addColorStop(0, gold ? 'rgba(255,255,230,.35)' : 'rgba(255,240,200,.16)');
   sheen.addColorStop(0.5, 'rgba(255,240,200,0)');
   roundRect(g, 0, 0, w, h, 34);
   g.fillStyle = sheen;
@@ -85,6 +95,7 @@ const KEYPAD_PX = 250;
 
 // Ghost riders: z = GHOST_BASE - lead * GHOST_GAP, so a ghost level with you
 // rides just ahead, and one a sign ahead is GHOST_GAP metres up the road.
+const TAG_H = 24;
 const GHOST_GAP = 13;
 const GHOST_BASE = -12;
 const GHOST_LANES = [-1.9, 2, -0.7];
@@ -99,6 +110,7 @@ type GhostRider = {
   z: number;
   target: number;
   seen: boolean;
+  rival: boolean;
 };
 
 // Night: sodium lamps in thick kohra. Dawn: the sun low through warm smog, lamps going off.
@@ -522,7 +534,7 @@ export class FogRoad {
   }
 
   // One call per ride, with the riders that will appear on the road.
-  setGhosts(names: string[]) {
+  setGhosts(names: string[], rival = -1) {
     this.clearGhosts();
     const host = this.canvas.parentElement;
     names.forEach((name, i) => {
@@ -561,10 +573,10 @@ export class FogRoad {
       group.position.set(x, 0, -80);
       this.scene.add(group);
       const tag = document.createElement('div');
-      tag.className = 'fr-tag';
+      tag.className = i === rival ? 'fr-tag rival' : 'fr-tag';
       tag.textContent = name;
       host?.appendChild(tag);
-      this.ghosts.push({ group, mat, tail, tag, x, z: -80, target: -80, seen: false });
+      this.ghosts.push({ group, mat, tail, tag, x, z: -80, target: -80, seen: false, rival: i === rival });
     });
   }
 
@@ -577,7 +589,7 @@ export class FogRoad {
         g.seen = true;
       }
       const mark = marks[i] ?? null;
-      g.tag.className = mark ? `fr-tag ${mark}` : 'fr-tag';
+      g.tag.className = ['fr-tag', g.rival ? 'rival' : '', mark ?? ''].filter(Boolean).join(' ');
     });
   }
 
@@ -633,6 +645,7 @@ export class FogRoad {
     const w = this.canvas.clientWidth;
     const h = this.canvas.clientHeight;
     const ease = 1 - Math.exp(-dt * 3);
+    const placed: { g: (typeof this.ghosts)[number]; X: number; Y: number; show: boolean; wide: number }[] = [];
     for (const g of this.ghosts) {
       g.z += (g.target - g.z) * ease;
       const z = Math.max(-140, g.z);
@@ -650,7 +663,19 @@ export class FogRoad {
       const Y = ((1 - this.projected.y) / 2) * h;
       const show = this.projected.z < 1 && z < -1.2 && Y < h - KEYPAD_PX - 10 && Math.abs(this.projected.x) < 1.1 && vis > 0.08;
       g.tag.style.opacity = show ? Math.min(1, vis * 1.6).toFixed(2) : '0';
-      g.tag.style.transform = `translate(${X.toFixed(1)}px, ${Y.toFixed(1)}px) translate(-50%, -100%)`;
+      placed.push({ g, X, Y, show, wide: (g.tag.textContent?.length ?? 12) * 6.5 + (g.rival ? 70 : 20) });
+    }
+    // Nearest tags keep their spot; farther ones that would overlap are lifted above them.
+    placed.sort((a, b) => b.Y - a.Y);
+    const kept: typeof placed = [];
+    for (const p of placed) {
+      if (p.show) {
+        for (const k of kept) {
+          if (Math.abs(k.X - p.X) < (k.wide + p.wide) / 2 + 4 && p.Y > k.Y - TAG_H) p.Y = k.Y - TAG_H;
+        }
+        kept.push(p);
+      }
+      p.g.tag.style.transform = `translate(${p.X.toFixed(1)}px, ${p.Y.toFixed(1)}px) translate(-50%, -100%)`;
     }
   }
 

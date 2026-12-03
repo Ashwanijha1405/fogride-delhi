@@ -24,6 +24,10 @@ export type RideState = {
   wrongs: number;
   speed: number;
   last: RideEvent | null;
+  // from the day's twist
+  wrongPenaltyMs: number;
+  goldenGate: number | null;
+  goldenBonusMs: number;
 };
 
 export type RideAction =
@@ -45,6 +49,9 @@ export const startRide = (ride: Ride, now: number): RideState => ({
   wrongs: 0,
   speed: SPEED.start,
   last: null,
+  wrongPenaltyMs: ride.twist?.wrongPenaltyMs ?? WRONG_PENALTY_MS,
+  goldenGate: ride.twist?.goldenGate ?? null,
+  goldenBonusMs: ride.twist?.goldenBonusMs ?? 0,
 });
 
 const clampSpeed = (v: number) => Math.max(SPEED.min, Math.min(SPEED.max, v));
@@ -121,6 +128,14 @@ export const replay = (ride: Ride, log: InputLog): RideState => {
 export const missCount = (s: RideState) => s.results.filter((r) => r === 'miss').length;
 export const rightCount = (s: RideState) => s.results.filter((r) => r === 'right').length;
 
-// Final score in ms: riding time plus penalties. Lower is better.
+export const goldenHit = (s: RideState) => s.goldenGate !== null && s.results[s.goldenGate] === 'right';
+
+// Final score in ms: riding time plus penalties, minus the golden sign bonus. Lower is better.
 export const finalTimeMs = (s: RideState) =>
-  (s.splits[s.splits.length - 1] ?? 0) + s.wrongs * WRONG_PENALTY_MS + missCount(s) * MISS_PENALTY_MS;
+  Math.max(
+    0,
+    (s.splits[s.splits.length - 1] ?? 0) +
+      s.wrongs * s.wrongPenaltyMs +
+      missCount(s) * MISS_PENALTY_MS -
+      (goldenHit(s) ? s.goldenBonusMs : 0)
+  );

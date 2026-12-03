@@ -18,6 +18,20 @@ export type Gate = {
   text: string;
   sign: Landmark;
   km: number;
+  plus?: number; // Toll Plaza day: a two-step sum, a × b + plus
+};
+
+// One special rule on some weekdays, so each day of the week feels different.
+export type TwistId = 'rush-hour' | 'toll-plaza' | 'golden-sign' | 'kohra';
+export type Twist = {
+  id: TwistId;
+  name: string;
+  hi: string;
+  blurb: string;
+  wrongPenaltyMs: number;
+  goldenGate: number | null; // index of the gold sign, if any
+  goldenBonusMs: number;
+  lateSigns: boolean; // signs come out of the fog later (visual only)
 };
 
 export type Ride = {
@@ -28,6 +42,7 @@ export type Ride = {
   route: Landmark;
   finish: Landmark;
   gates: Gate[];
+  twist: Twist | null;
 };
 
 type Route = { name: Landmark; finish: Landmark; stops: Landmark[] };
@@ -184,6 +199,53 @@ const makeQuestion = (r: Rand, op: Op, level: number): { a: number; b: number; a
   }
 };
 
+const TWIST_BASE: Record<TwistId, Omit<Twist, 'goldenGate'>> = {
+  'rush-hour': {
+    id: 'rush-hour',
+    name: 'Rush Hour Monday',
+    hi: 'रश आवर',
+    blurb: 'Autos cut in everywhere. A wrong try costs 2 s, not 1.',
+    wrongPenaltyMs: 2000,
+    goldenBonusMs: 0,
+    lateSigns: false,
+  },
+  'toll-plaza': {
+    id: 'toll-plaza',
+    name: 'Toll Plaza Wednesday',
+    hi: 'टोल प्लाज़ा',
+    blurb: 'Signs 5, 10 and 15 are toll gates with a two-step sum.',
+    wrongPenaltyMs: 1000,
+    goldenBonusMs: 0,
+    lateSigns: false,
+  },
+  'golden-sign': {
+    id: 'golden-sign',
+    name: 'Golden Sign Friday',
+    hi: 'सुनहरा बोर्ड',
+    blurb: 'One sign glows gold. Get it right and 3 s come off your time.',
+    wrongPenaltyMs: 1000,
+    goldenBonusMs: 3000,
+    lateSigns: false,
+  },
+  kohra: {
+    id: 'kohra',
+    name: 'Kohra Sunday',
+    hi: 'कोहरा',
+    blurb: 'The thickest fog of the week. Signs appear much later.',
+    wrongPenaltyMs: 1000,
+    goldenBonusMs: 0,
+    lateSigns: true,
+  },
+};
+
+// getUTCDay: 0 = Sunday. Tuesday, Thursday and Saturday are plain rides.
+const WEEKDAY_TWIST: (TwistId | null)[] = ['kohra', 'rush-hour', null, 'toll-plaza', null, 'golden-sign', null];
+
+export const twistIdFor = (dateKey: string): TwistId | null =>
+  WEEKDAY_TWIST[new Date(`${dateKey}T00:00:00Z`).getUTCDay()] ?? null;
+
+export const TOLL_GATES = [4, 9, 14];
+
 const OP_MIX: Op[] = ['+', '+', '+', '+', '−', '−', '−', '−', '×', '×', '×', '×', '÷', '÷', '÷'];
 
 export const generateRide = (dateKey: string): Ride => {
@@ -207,6 +269,24 @@ export const generateRide = (dateKey: string): Ride => {
     return { index, op, a: q.a, b: q.b, answer: q.answer, text, sign: stop, km: GATE_COUNT - index };
   });
 
+  // Twists draw from the generator only after the normal gates, so plain days are unchanged.
+  const twistId = twistIdFor(dateKey);
+  let twist: Twist | null = null;
+  if (twistId) {
+    twist = { ...TWIST_BASE[twistId], goldenGate: twistId === 'golden-sign' ? randInt(r, 4, 12) : null };
+  }
+  if (twistId === 'toll-plaza') {
+    for (const index of TOLL_GATES) {
+      const g = gates[index];
+      if (!g) continue;
+      const level = Math.min(6, difficulty - 1 + Math.floor(index / 5));
+      const a = randInt(r, 3, 6 + level);
+      const b = randInt(r, 3, 9);
+      const c = randInt(r, 2, 10 + 5 * level);
+      gates[index] = { ...g, op: '×', a, b, answer: a * b + c, text: `${a} × ${b} + ${c}`, plus: c };
+    }
+  }
+
   return {
     date: dateKey,
     day,
@@ -215,6 +295,7 @@ export const generateRide = (dateKey: string): Ride => {
     route: route.name,
     finish: route.finish,
     gates,
+    twist,
   };
 };
 

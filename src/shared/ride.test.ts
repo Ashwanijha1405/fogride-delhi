@@ -31,7 +31,7 @@ test('every question in the next 60 days is valid and solvable', () => {
       const where = `${key} gate ${g.index}: ${g.text}`;
       assert.ok(Number.isInteger(g.answer) && g.answer >= 1 && g.answer <= MAX_ANSWER, where);
       const expected =
-        g.op === '+' ? g.a + g.b : g.op === '−' ? g.a - g.b : g.op === '×' ? g.a * g.b : g.a / g.b;
+        g.op === '+' ? g.a + g.b : g.op === '−' ? g.a - g.b : g.op === '×' ? g.a * g.b + (g.plus ?? 0) : g.a / g.b;
       assert.equal(g.answer, expected, where);
       assert.ok(g.sign.en.length > 0 && g.sign.hi.length > 0, where);
     }
@@ -53,4 +53,17 @@ test('weekends are harder than Mondays on average', () => {
   const monday = mean('2026-12-07');
   const sunday = mean('2026-12-13');
   assert.ok(sunday > monday * 1.5, `Sunday ${sunday.toFixed(1)} vs Monday ${monday.toFixed(1)}`);
+});
+
+test('each twist lands on its weekday and plain days have none', () => {
+  // 2026-12-07 is a Monday
+  const week = ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'].map(generateRide);
+  assert.deepEqual(
+    week.map((r) => r.twist?.id ?? null),
+    ['rush-hour', null, 'toll-plaza', null, 'golden-sign', null, 'kohra']
+  );
+  const toll = week[2]!;
+  assert.deepEqual(toll.gates.filter((g) => g.plus !== undefined).map((g) => g.index), [4, 9, 14]);
+  const golden = week[4]!.twist!.goldenGate!;
+  assert.ok(golden >= 4 && golden <= 12);
 });

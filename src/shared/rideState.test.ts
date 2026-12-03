@@ -80,3 +80,28 @@ test('replaying an input log gives the same state no matter how often the client
   assert.equal(finalTimeMs(server), finalTimeMs(live));
   assert.equal(server.results[3], 'miss');
 });
+
+test('Rush Hour makes a wrong try cost 2 s', () => {
+  const monday = generateRide('2026-12-07');
+  let s = startRide(monday, 0);
+  const a0 = monday.gates[0]!.answer;
+  const low = 10 ** (String(a0).length - 1);
+  s = type(s, String(a0 === low ? low + 1 : low), 500);
+  monday.gates.forEach((g, i) => { s = type(s, String(g.answer), (i + 1) * 2000); });
+  assert.equal(s.wrongs, 1);
+  assert.equal(finalTimeMs(s), 30000 + 2000);
+});
+
+test('the golden sign takes 3 s off when answered right, nothing when missed', () => {
+  const friday = generateRide('2026-12-11');
+  const gold = friday.twist!.goldenGate!;
+  let hit = startRide(friday, 0);
+  friday.gates.forEach((g, i) => { hit = type(hit, String(g.answer), (i + 1) * 2000); });
+  assert.equal(finalTimeMs(hit), 30000 - 3000);
+
+  let skip = startRide(friday, 0);
+  friday.gates.forEach((g, i) => {
+    skip = i === gold ? rideReducer(skip, { type: 'skip', now: (i + 1) * 2000 }) : type(skip, String(g.answer), (i + 1) * 2000);
+  });
+  assert.equal(finalTimeMs(skip), 30000 + 3000);
+});

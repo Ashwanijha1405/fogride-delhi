@@ -1,7 +1,7 @@
 import { context, reddit, redis } from '@devvit/web/server';
-import type { Board, RunSummary, ScoreResponse } from '../../shared/api';
+import type { Board, Community, RunSummary, ScoreResponse } from '../../shared/api';
 import { checkRun } from '../../shared/check';
-import { paceBike, spreadPick, type Ghost } from '../../shared/ghosts';
+import { paceBike, pickRival, spreadPick, type Ghost } from '../../shared/ghosts';
 import { utcDateKey, type Ride } from '../../shared/ride';
 import {
   finalTimeMs,
@@ -14,11 +14,27 @@ import {
 //   lb:{date}     zset  user -> final ms, lowest first
 //   runs:{date}   hash  user -> StoredRun JSON (splits feed the ghost riders)
 //   streak:{user} hash  last -> date of last ranked ride, count -> days in a row
+//   clear:{date}  int   right answers in ranked rides, the subreddit's shared fog meter
+//   rider:{user}  hash  last -> final ms of their latest ranked ride (picks their rival)
 const key = {
   att: (date: string) => `att:${date}`,
   lb: (date: string) => `lb:${date}`,
   runs: (date: string) => `runs:${date}`,
   streak: (user: string) => `streak:${user}`,
+  clear: (date: string) => `clear:${date}`,
+  rider: (user: string) => `rider:${user}`,
+};
+
+// About 13 perfect rides clear a day's kohra completely.
+const CLEAR_TARGET = 200;
+
+export const getCommunity = async (date: string): Promise<Community> => {
+  const [today, yesterday] = await Promise.all([redis.get(key.clear(date)), redis.get(key.clear(prevDay(date)))]);
+  return {
+    subreddit: context.subredditName ?? null,
+    cleared: Math.min(1, Number(today ?? 0) / CLEAR_TARGET),
+    yesterday: Math.min(1, Number(yesterday ?? 0) / CLEAR_TARGET),
+  };
 };
 
 type StoredRun = {
@@ -127,7 +143,11 @@ export const submitRun = async (
   if ((await redis.hSetNX(key.runs(date), user, JSON.stringify(run))) !== 1)
     return notRanked('already ranked today');
   await redis.zAdd(key.lb(date), { member: user, score: run.ms });
-  await bumpStreak(date, user);
+  await Promise.all([
+    bumpStreak(date, user),
+    redis.incrBy(key.clear(date), run.right),
+    redis.hSet(key.rider(user), { last: String(run.ms) }),
+  ]);
 
   return {
     type: 'score',
@@ -135,6 +155,7 @@ export const submitRun = async (
     mine: toSummary(run),
     board: await getBoard(date, user),
     streak: await getStreak(user),
+    community: await getCommunity(date),
   };
 };
 
@@ -142,36 +163,45 @@ const SHOWN_GHOSTS = 3;
 const FIELD_SIZE = 40;
 
 // Everyone else's runs for the day: three to ride beside you, and a sample for your live position.
-export const getGhosts = async (
-  date: string,
-  user: string | null,
-  ride: Ride
-) => {
-  const all = (await redis.zRange(key.lb(date), 0, -1, { by: 'rank' }))
-    .map((m) => m.member)
-    .filter((m) => m !== user);
-  const shown = spreadPick(all, SHOWN_GHOSTS);
-  const field = spreadPick(all, FIELD_SIZE);
-  const names = [...new Set([...shown, ...field])];
+export const getGhosts = async (date: string, user: string | null, ride: Ride) => {
+  const [ranked, myToday, myLast] = await Promise.all([
+    redis.zRange(key.lb(date), 0, -1, { by: 'rank' }),
+    user ? redis.zScore(key.lb(date), user) : undefined,
+    user ? redis.hGet(key.rider(user), 'last') : undefined,
+  ]);
+  const others = ranked.filter((m) => m.member !== user).map((m) => ({ name: m.member, ms: m.score }));
+  // after today's ranked ride, the rival is whoever sits just above you; before it, your last time decides
+  const target = myToday ?? (myLast ? Number(myLast) : null);
+  const rivalIndex = pickRival(others, target);
+  const rival = others[rivalIndex];
+  const rest = others.filter((_, i) => i !== rivalIndex);
+  const shown = [...(rival ? [rival] : []), ...spreadPick(rest, SHOWN_GHOSTS - (rival ? 1 : 0))];
+  const field = spreadPick(others, FIELD_SIZE);
+  const names = [...new Set([...shown, ...field].map((r) => r.name))];
   const raw = names.length ? await redis.hMGet(key.runs(date), names) : [];
   const splits = new Map<string, number[]>();
   names.forEach((name, i) => {
     const r = raw[i];
     if (r) splits.set(name, (JSON.parse(r) as StoredRun).s);
   });
-  const ghosts: Ghost[] = shown.flatMap((name) => {
-    const s = splits.get(name);
-    return s ? [{ name, splits: s }] : [];
+  const ghosts: Ghost[] = shown.flatMap((r) => {
+    const s = splits.get(r.name);
+    if (!s) return [];
+    return [r === rival ? { name: r.name, splits: s, ms: r.ms, rival: true as const } : { name: r.name, splits: s, ms: r.ms }];
   });
-  if (ghosts.length < SHOWN_GHOSTS) ghosts.push(paceBike(ride));
+  if (ghosts.length < SHOWN_GHOSTS) {
+    // quiet morning: the pace bike rides along, and is the rival if nobody else is
+    const pace = paceBike(ride);
+    ghosts.push(ghosts.some((g) => g.rival) ? pace : { ...pace, rival: true });
+  }
   // Before anyone has ridden, the pace bike is the whole field.
-  const fieldRuns = all.length
-    ? field.flatMap((name) => {
-        const s = splits.get(name);
+  const fieldRuns = others.length
+    ? field.flatMap((r) => {
+        const s = splits.get(r.name);
         return s ? [s] : [];
       })
     : [paceBike(ride).splits];
-  return { ghosts, field: fieldRuns, fieldTotal: Math.max(1, all.length) };
+  return { ghosts, field: fieldRuns, fieldTotal: Math.max(1, others.length) };
 };
 
 const ordinal = (n: number) => {

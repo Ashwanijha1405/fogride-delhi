@@ -30,6 +30,14 @@ export type TodayResponse = {
   ghosts: Ghost[]; // up to 3 riders shown on the road, plus the pace bike when it's quiet
   field: number[][]; // splits of up to 40 of today's runs, for the live position
   fieldTotal: number; // how many runs the field stands for
+  community: Community;
+};
+
+// The subreddit clears the fog together: every right answer in a ranked ride counts.
+export type Community = {
+  subreddit: string | null;
+  cleared: number; // 0..1 of today's kohra
+  yesterday: number; // 0..1 cleared yesterday, which thins today's fog
 };
 
 export type StartResponse = { type: 'start'; ranked: boolean };
@@ -37,7 +45,7 @@ export type StartResponse = { type: 'start'; ranked: boolean };
 export type ScoreRequest = { log: InputLog };
 
 export type ScoreResponse =
-  | { type: 'score'; ranked: true; mine: RunSummary; board: Board; streak: number }
+  | { type: 'score'; ranked: true; mine: RunSummary; board: Board; streak: number; community: Community }
   | { type: 'score'; ranked: false; reason: string; board: Board };
 
 export type ShareResponse = { type: 'share'; ok: boolean; text: string; reason?: string };

@@ -2,7 +2,8 @@
 import type { Ride } from './ride';
 import type { RideState } from './rideState';
 
-export type Ghost = { name: string; splits: number[]; pace?: true };
+// ms: the run's final time. rival: the one ghost picked for you to beat.
+export type Ghost = { name: string; splits: number[]; ms?: number; pace?: true; rival?: true };
 
 // Progress is measured in signs: 3.5 means halfway from sign 3 to sign 4.
 // After the last sign a ghost keeps riding at one sign per 2 s.
@@ -31,7 +32,7 @@ export const paceBike = (ride: Ride): Ghost => {
     t += 2400 + 500 * ride.difficulty + 40 * i;
     splits.push(t);
   }
-  return { name: 'Pace bike', splits, pace: true };
+  return { name: 'Pace bike', splits, ms: t, pace: true };
 };
 
 // Which runs to show: spread across the leaderboard, fastest first.
@@ -47,4 +48,16 @@ export const racePosition = (me: number, field: number[][], fieldTotal: number, 
   const ahead = field.filter((splits) => ghostProgress(splits, t) > me).length;
   const scale = field.length > 0 ? fieldTotal / field.length : 1;
   return { place: 1 + Math.round(ahead * scale), of: fieldTotal + 1 };
+};
+
+// Your rival: the slowest of today's riders who is still faster than your last
+// ranked time, so the target is always just within reach. Fastest first in `board`.
+export const pickRival = (board: { name: string; ms: number }[], target: number | null): number => {
+  if (board.length === 0) return -1;
+  if (target === null) return Math.floor((board.length - 1) / 2);
+  let pick = 0;
+  board.forEach((r, i) => {
+    if (r.ms < target) pick = i;
+  });
+  return pick;
 };

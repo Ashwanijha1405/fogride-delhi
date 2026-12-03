@@ -12,13 +12,14 @@ import { FogRoad } from './scene/road';
 import { saveMode, savedMode, type Mode } from './mode';
 import { createRoot } from 'react-dom/client';
 import { ghostProgress, racePosition, riderProgress, type Ghost } from '../shared/ghosts';
-import type { Board, ScoreRequest, ScoreResponse, ShareResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
-import { GATE_COUNT, type Ride } from '../shared/ride';
+import type { Board, Community, ScoreRequest, ScoreResponse, ShareResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
+import { GATE_COUNT, type Ride, type TwistId } from '../shared/ride';
 import {
   GATE_TIME_MS,
   SPEED,
   actionFor,
   finalTimeMs,
+  goldenHit,
   rideReducer,
   rightCount,
   startRide,
@@ -47,7 +48,13 @@ const FLASH_TEXT: Record<'right' | 'wrong' | 'miss', string> = {
   miss: 'Missed the sign',
 };
 
-type Field = Pick<TodayResponse, 'ghosts' | 'field' | 'fieldTotal'>;
+const flashText = (kind: 'right' | 'wrong' | 'miss', s: RideState) => {
+  if (kind === 'right' && s.goldenGate !== null && s.gate - 1 === s.goldenGate) return 'Golden sign · −3 s';
+  if (kind === 'wrong' && s.wrongPenaltyMs > 1000) return 'Auto cut in · +2 s';
+  return FLASH_TEXT[kind];
+};
+
+type Field = Pick<TodayResponse, 'ghosts' | 'field' | 'fieldTotal' | 'community'>;
 type Mark = { kind: 'passed' | 'lost'; at: number };
 type Race = { ahead: (boolean | null)[]; marks: (Mark | null)[]; delta: { text: string; up: boolean; at: number } | null };
 
@@ -144,7 +151,7 @@ const Riding = ({
         <b>{state.speed}</b>
         <small>KM/H</small>
       </div>
-      {recent && <div className={`fr-flash ${recent}`}>{FLASH_TEXT[recent]}</div>}
+      {recent && <div className={`fr-flash ${recent}`}>{flashText(recent, state)}</div>}
       <div className="fr-pad">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
           <button key={d} type="button" className="fr-key" onPointerDown={() => input(d)}>
@@ -209,6 +216,55 @@ const BoardList = ({ board }: { board: Board }) => {
 const Streak = ({ days }: { days: number }) =>
   days > 0 ? <p className="fr-note"><span className="fr-streak">🔥 {days}-day streak</span></p> : null;
 
+const TWIST_ICON: Record<TwistId, string> = { 'rush-hour': '🛺', 'toll-plaza': '🚧', 'golden-sign': '🪙', kohra: '🌫️' };
+
+const TwistCard = ({ ride }: { ride: Ride }) =>
+  ride.twist ? (
+    <div className="fr-twist">
+      <span className="ic" aria-hidden="true">{TWIST_ICON[ride.twist.id]}</span>
+      <b>
+        {ride.twist.name}
+        <span lang="hi">{ride.twist.hi}</span>
+      </b>
+      <small>{ride.twist.blurb}</small>
+    </div>
+  ) : null;
+
+const rivalOf = (ghosts: Ghost[]) => ghosts.find((g) => g.rival) ?? null;
+
+const RivalGoal = ({ ghosts }: { ghosts: Ghost[] }) => {
+  const rival = rivalOf(ghosts);
+  if (!rival?.ms) return null;
+  return (
+    <p className="fr-goal">
+      <span>Your rival today</span>
+      <b>
+        Beat {ghostName(rival)} · {seconds(rival.ms)} s
+      </b>
+    </p>
+  );
+};
+
+export const CommunityMeter = ({ c, gained = 0 }: { c: Community; gained?: number }) => {
+  const pct = Math.round(c.cleared * 100);
+  const where = c.subreddit ? `r/${c.subreddit}` : 'This subreddit';
+  return (
+    <div className="fr-meter">
+      <span>
+        {where} has cleared <b>{pct}%</b> of today's kohra{gained > 0 ? ` (you cleared ${gained} signs)` : ''}
+      </span>
+      <span className="fr-meter-bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+        <i style={{ width: `${Math.max(2, pct)}%` }} />
+      </span>
+      <small>
+        {c.yesterday > 0
+          ? `Yesterday's riders cleared ${Math.round(c.yesterday * 100)}%, so today's fog is thinner.`
+          : 'Every right answer in a ranked ride thins tomorrow’s fog for everyone.'}
+      </small>
+    </div>
+  );
+};
+
 const Start = ({ today, onStart }: { today: TodayResponse; onStart: () => void }) => {
   const { ride, attempt, mine } = today;
   return (
@@ -228,10 +284,12 @@ const Start = ({ today, onStart }: { today: TodayResponse; onStart: () => void }
         </>
       ) : (
         <p>
-          {ride.fog} today. {GATE_COUNT} signs to {ride.finish.en}. Type each answer before the sign reaches you. Right
-          answers speed you up and clear the fog.
+          {ride.fog} today. {GATE_COUNT} signs to {ride.finish.en}. Type each answer before the sign reaches you.
         </p>
       )}
+      <TwistCard ride={ride} />
+      {!mine && <RivalGoal ghosts={today.ghosts} />}
+      <CommunityMeter c={today.community} />
       {attempt === 'open' && <p className="fr-dim">Your first ride today counts for the leaderboard. One ranked ride a day.</p>}
       {attempt === 'used' && !mine && <p className="fr-dim">Your ranked ride today was started but not finished. Practice rides don't count.</p>}
       {attempt === 'none' && <p className="fr-dim">Log in to Reddit to get on the leaderboard. You can still ride.</p>}
@@ -265,8 +323,19 @@ const ShareButton = () => {
 
 type Submit = { status: 'practice' } | { status: 'sending' } | { status: 'done'; res: ScoreResponse } | { status: 'failed' };
 
-const Finish = ({ state, submit, onAgain }: { state: RideState; submit: Submit; onAgain: () => void }) => {
+const Finish = ({
+  state,
+  submit,
+  onAgain,
+  ghosts,
+}: {
+  state: RideState;
+  submit: Submit;
+  onAgain: () => void;
+  ghosts: Ghost[];
+}) => {
   const ride = useRideContext();
+  const rival = rivalOf(ghosts);
   const res = submit.status === 'done' ? submit.res : null;
   const ms = res?.ranked ? res.mine.ms : finalTimeMs(state);
   return (
@@ -281,11 +350,24 @@ const Finish = ({ state, submit, onAgain }: { state: RideState; submit: Submit; 
           </span>
         </div>
       </div>
+      {goldenHit(state) && <p className="fr-rival won">🪙 Golden sign: 3 s off your time</p>}
+      {rival?.ms !== undefined &&
+        (() => {
+          const diff = (rival.ms - finalTimeMs(state)) / 1000;
+          return diff > 0 ? (
+            <p className="fr-rival won">You beat your rival {ghostName(rival)} by {diff.toFixed(1)} s</p>
+          ) : (
+            <p className="fr-rival lost">
+              {ghostName(rival)} was {Math.max(0.1, -diff).toFixed(1)} s faster. Tomorrow.
+            </p>
+          );
+        })()}
       {submit.status === 'sending' && <p className="fr-note">Checking your ride…</p>}
       {submit.status === 'failed' && <p className="fr-note">Couldn't reach the server, so this ride wasn't ranked.</p>}
       {submit.status === 'practice' && <p className="fr-note">Practice ride, not ranked.</p>}
       {res && !res.ranked && <p className="fr-note">Not ranked: {res.reason}.</p>}
       {res && <BoardList board={res.board} />}
+      {res?.ranked && <CommunityMeter c={res.community} gained={res.mine.right} />}
       {res?.ranked && <Streak days={res.streak} />}
       {res?.ranked && <ShareButton />}
       <button type="button" className="fr-btn quiet" onClick={onAgain}>Practice ride</button>
@@ -358,7 +440,7 @@ const App = () => {
         <RideContext.Provider value={today.ride}>
           {runKey === 0 && (
             <>
-              <IdleRoad difficulty={today.ride.difficulty} mode={mode} />
+              <IdleRoad fogScale={fogScaleFor(today.ride, today.community)} mode={mode} />
               <button
                 type="button"
                 className="land-mode"
@@ -451,9 +533,9 @@ const RideSession = ({
 
   return (
     <>
-      <RoadView mode={mode} ride={ride} state={state} ghosts={field.ghosts} leads={leads} marks={race.marks} />
+      <RoadView mode={mode} fogScale={fogScaleFor(ride, field.community)} ride={ride} state={state} ghosts={field.ghosts} leads={leads} marks={race.marks} />
       {done ? (
-        <Finish state={state} submit={submit} onAgain={onAgain} />
+        <Finish state={state} submit={submit} onAgain={onAgain} ghosts={field.ghosts} />
       ) : (
         <Riding state={state} input={input} pos={pos} race={race} />
       )}
@@ -462,7 +544,7 @@ const RideSession = ({
 };
 
 // The road behind the start screen: no sign yet, cruising in the fog.
-const IdleRoad = ({ difficulty, mode }: { difficulty: number; mode: Mode }) => {
+const IdleRoad = ({ fogScale, mode }: { fogScale: number; mode: Mode }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const roadRef = useRef<FogRoad | null>(null);
   useEffect(() => {
@@ -480,20 +562,26 @@ const IdleRoad = ({ difficulty, mode }: { difficulty: number; mode: Mode }) => {
     }
     roadRef.current = road;
     road.setSign(null);
-    road.setSpeed(SPEED.start, SPEED.min, SPEED.max, FOG_SCALE[difficulty] ?? 1);
+    road.setSpeed(SPEED.start, SPEED.min, SPEED.max, fogScale);
     return () => {
       road.dispose();
       roadRef.current = null;
     };
-  }, [difficulty]);
+  }, [fogScale]);
   return <canvas ref={canvasRef} className="fr-canvas" aria-hidden="true" />;
 };
 
 const FOG_SCALE = [0.75, 0.75, 0.9, 1, 1.12, 1.25];
 
+// The day's fog: harder days are thicker, Kohra Sunday thicker still, and
+// whatever the subreddit cleared yesterday thins it by up to 30%.
+const fogScaleFor = (ride: Ride, c: Community) =>
+  (FOG_SCALE[ride.difficulty] ?? 1) * (ride.twist?.id === 'kohra' ? 1.1 : 1) * (1 - 0.3 * c.yesterday);
+
 // Bridges React state into the three.js scene.
 const RoadView = ({
   mode,
+  fogScale,
   ride,
   state,
   ghosts,
@@ -501,6 +589,7 @@ const RoadView = ({
   marks,
 }: {
   mode: Mode;
+  fogScale: number;
   ride: Ride;
   state: RideState;
   ghosts: Ghost[];
@@ -536,7 +625,10 @@ const RoadView = ({
   }, []);
 
   useEffect(() => {
-    roadRef.current?.setGhosts(ghosts.map(ghostName));
+    roadRef.current?.setGhosts(
+      ghosts.map(ghostName),
+      ghosts.findIndex((g) => g.rival)
+    );
   }, [ghosts]);
 
   useEffect(() => {
@@ -560,12 +652,19 @@ const RoadView = ({
     if (!road) return;
     if (state.gate !== shownGate.current) {
       const passed = ride.gates[shownGate.current];
-      if (passed) road.passSign({ gate: passed, typed: '', result: state.results[shownGate.current] === 'right' ? 'right' : null });
+      if (passed) {
+        road.passSign({
+          gate: passed,
+          typed: '',
+          result: state.results[shownGate.current] === 'right' ? 'right' : null,
+          golden: passed.index === state.goldenGate,
+        });
+      }
       shownGate.current = state.gate;
     }
     const gate = ride.gates[state.gate];
-    road.setSign(gate ? { gate, typed: state.typed, result: null } : null);
-  }, [ride, state.gate, state.typed, state.results, fontsReady]);
+    road.setSign(gate ? { gate, typed: state.typed, result: null, golden: gate.index === state.goldenGate } : null);
+  }, [ride, state.gate, state.typed, state.results, state.goldenGate, fontsReady]);
 
   useEffect(() => {
     const road = roadRef.current;
@@ -575,12 +674,15 @@ const RoadView = ({
   }, [state.last]);
 
   useEffect(() => {
-    roadRef.current?.setSpeed(state.speed, SPEED.min, SPEED.max, FOG_SCALE[ride.difficulty] ?? 1);
-  }, [state.speed, ride.difficulty]);
+    roadRef.current?.setSpeed(state.speed, SPEED.min, SPEED.max, fogScale);
+  }, [state.speed, fogScale]);
 
   useEffect(() => {
-    roadRef.current?.setApproach(state.phase === 'done' ? 0 : (state.now - state.gateStartedAt) / GATE_TIME_MS);
-  }, [state.now, state.gateStartedAt, state.phase]);
+    const p = (state.now - state.gateStartedAt) / GATE_TIME_MS;
+    // Kohra Sunday: the sign stays lost in the fog for the first third of its time
+    const shown = ride.twist?.lateSigns ? Math.max(0, (p - 0.3) / 0.7) : p;
+    roadRef.current?.setApproach(state.phase === 'done' ? 0 : shown);
+  }, [state.now, state.gateStartedAt, state.phase, ride.twist?.lateSigns]);
 
   return <canvas ref={canvasRef} className="fr-canvas" aria-hidden="true" />;
 };
