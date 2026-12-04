@@ -430,6 +430,20 @@ const App = () => {
   const [tut, setTut] = useState<'first' | 'again' | null>(null);
   const [coach, setCoach] = useState(false);
 
+  // The first touch anywhere starts the bike idling: browsers allow sound only after a tap.
+  useEffect(() => {
+    const wake = () => {
+      sound.unlock();
+      sound.engineOn();
+    };
+    window.addEventListener('pointerdown', wake, { once: true });
+    window.addEventListener('keydown', wake, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('keydown', wake);
+    };
+  }, []);
+
   useEffect(() => {
     getJson<TodayResponse>('/api/today')
       .then(setToday)

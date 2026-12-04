@@ -246,6 +246,47 @@ export const twistIdFor = (dateKey: string): TwistId | null =>
 
 export const TOLL_GATES = [4, 9, 14];
 
+// Every ride opens gently, whatever the weekday: three warm-up signs a newcomer
+// can do at a glance, then the day's real difficulty.
+export const WARMUP = 3;
+
+const warmup = (r: Rand, op: Op, index: number): { a: number; b: number; answer: number } => {
+  switch (op) {
+    case '+': {
+      const a = randInt(r, 2 + 3 * index, 9 + 5 * index);
+      const b = randInt(r, 2, 9);
+      return { a, b, answer: a + b };
+    }
+    case '−': {
+      const a = randInt(r, 10, 15 + 5 * index);
+      const b = randInt(r, 2, 9);
+      return { a, b, answer: a - b };
+    }
+    case '×': {
+      const a = randInt(r, 2, 5);
+      const b = randInt(r, 2, 6);
+      return { a, b, answer: a * b };
+    }
+    case '÷': {
+      const answer = randInt(r, 2, 5);
+      const b = randInt(r, 2, 5);
+      return { a: answer * b, b, answer };
+    }
+  }
+};
+
+// Warm-up order: an addition first, then a subtraction, then a small times table.
+// The ops come out of the day's shuffled mix, so the mix of 15 stays the same.
+const warmupOps = (r: Rand, mixed: Op[]): Op[] => {
+  const rest = [...mixed];
+  const first: Op[] = [];
+  for (const want of ['+', randInt(r, 0, 1) ? '−' : '+', '×'] as Op[]) {
+    const i = rest.indexOf(want);
+    first.push(...rest.splice(i, 1));
+  }
+  return [...first, ...rest];
+};
+
 const OP_MIX: Op[] = ['+', '+', '+', '+', '−', '−', '−', '−', '×', '×', '×', '×', '÷', '÷', '÷'];
 
 export const generateRide = (dateKey: string): Ride => {
@@ -253,15 +294,17 @@ export const generateRide = (dateKey: string): Ride => {
   const day = dayNumber(dateKey);
   const difficulty = difficultyFor(dateKey);
   const route = ROUTES[(((day - 1) % ROUTES.length) + ROUTES.length) % ROUTES.length] ?? ROUTES[0]!;
-  const ops = shuffle(r, OP_MIX);
+  const ops = warmupOps(r, shuffle(r, OP_MIX));
   const seen = new Set<string>();
 
   const gates = ops.map((op, index): Gate => {
-    const level = Math.min(6, difficulty - 1 + Math.floor(index / 5));
-    let q = makeQuestion(r, op, level);
+    // after the warm-up the day's difficulty ramps in over four signs
+    const ramp = Math.min(1, (index - WARMUP + 1) / 4);
+    const level = Math.min(6, Math.floor((difficulty - 1 + Math.floor(index / 5)) * ramp));
+    let q = index < WARMUP ? warmup(r, op, index) : makeQuestion(r, op, level);
     let text = `${q.a} ${op} ${q.b}`;
     for (let tries = 0; seen.has(text) && tries < 20; tries++) {
-      q = makeQuestion(r, op, level);
+      q = index < WARMUP ? warmup(r, op, index) : makeQuestion(r, op, level);
       text = `${q.a} ${op} ${q.b}`;
     }
     seen.add(text);

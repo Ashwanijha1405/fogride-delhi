@@ -13,14 +13,17 @@ const savedOn = (): boolean => {
 
 const KMH_MIN = 20;
 const KMH_MAX = 72;
+const ENGINE_IDLE_GAIN = 0.11;
+const ENGINE_RIDE_GAIN = 0.15;
 
 class Sound {
   on = savedOn();
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
-  private engine: { osc: OscillatorNode[]; filter: BiquadFilterNode; gain: GainNode } | null = null;
+  private engine: { osc: OscillatorNode[]; rough: AudioBufferSourceNode; filter: BiquadFilterNode; gain: GainNode } | null = null;
   private ambience: GainNode | null = null;
+  private ambienceSrc: AudioBufferSourceNode | null = null;
 
   // Call from a tap handler.
   unlock() {
@@ -71,41 +74,86 @@ class Sound {
     return src;
   }
 
-  // Engine hum plus city ambience, for the length of a ride.
-  startRide(kmh: number) {
+  // The bike: a single-cylinder exhaust note, the slow "dug-dug" of an Indian
+  // 350 cc thumper. Each firing is a pulse; the lowpass and a little grit turn the
+  // pulse train into a thump. It idles on the Start and Finish screens and revs
+  // with speed during a ride, so it doubles as the game's background music.
+  private exhaustWave(): PeriodicWave {
+    const ctx = this.ctx!;
+    const n = 64;
+    const real = new Float32Array(n);
+    const imag = new Float32Array(n);
+    for (let k = 1; k < n; k++) real[k] = Math.exp(-k / 16) * (k % 2 ? 1 : 0.7);
+    return ctx.createPeriodicWave(real, imag);
+  }
+
+  engineOn() {
     const ctx = this.ctx;
     const master = this.master;
     if (!ctx || !master || this.engine) return;
     const t = ctx.currentTime;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(0.07, t + 0.8);
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.Q.value = 2;
+    const wave = this.exhaustWave();
     const osc = [0, 1].map((i) => {
       const o = ctx.createOscillator();
-      o.type = 'sawtooth';
-      o.detune.value = i ? 9 : -9;
-      o.connect(filter);
-      o.start(t);
+      o.setPeriodicWave(wave);
+      o.detune.value = i ? 7 : -7;
       return o;
     });
-    // a slow wobble so it sounds like a single-cylinder engine, not a tone
-    const lfo = ctx.createOscillator();
-    const lfoGain = ctx.createGain();
-    lfo.frequency.value = 11;
-    lfoGain.gain.value = 0.025;
-    lfo.connect(lfoGain).connect(gain.gain);
-    lfo.start(t);
-    osc.push(lfo);
-    filter.connect(gain).connect(master);
-    this.engine = { osc, filter, gain };
-    this.speed(kmh);
+    // soft clipping for the bark of the exhaust
+    const grit = ctx.createWaveShaper();
+    const curve = new Float32Array(1024);
+    for (let i = 0; i < curve.length; i++) {
+      const x = (i / (curve.length - 1)) * 2 - 1;
+      curve[i] = Math.tanh(2.2 * x);
+    }
+    grit.curve = curve;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.Q.value = 0.9;
+    const body = ctx.createBiquadFilter();
+    body.type = 'peaking';
+    body.frequency.value = 85;
+    body.gain.value = 7;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(ENGINE_IDLE_GAIN, t + 1.2);
+    // uneven combustion: a little noise on the volume so no two thumps match
+    const rough = this.noiseSource();
+    const roughGain = ctx.createGain();
+    roughGain.gain.value = 0.35 * ENGINE_IDLE_GAIN;
+    rough.connect(roughGain).connect(gain.gain);
+    for (const o of osc) o.connect(grit);
+    grit.connect(filter).connect(body).connect(gain).connect(master);
+    for (const o of osc) o.start(t);
+    rough.start(t);
+    this.engine = { osc, rough, filter, gain };
+    this.speed(0, false);
+  }
 
+  // 0 = idle. During a ride 20 to 72 km/h.
+  speed(kmh: number, level = true) {
+    const ctx = this.ctx;
+    if (!ctx || !this.engine) return;
+    const k = kmh <= 0 ? -1 : Math.max(0, Math.min(1, (kmh - KMH_MIN) / (KMH_MAX - KMH_MIN)));
+    const firing = k < 0 ? 10.5 : 17 + 19 * k;
+    const t = ctx.currentTime;
+    for (const o of this.engine.osc) o.frequency.setTargetAtTime(firing, t, 0.4);
+    this.engine.filter.frequency.setTargetAtTime(k < 0 ? 210 : 300 + 520 * k, t, 0.4);
+    if (level) this.engine.gain.gain.setTargetAtTime(k < 0 ? ENGINE_IDLE_GAIN : ENGINE_RIDE_GAIN, t, 0.5);
+  }
+
+  // Fog-muffled traffic for the length of a ride, and the engine revs up.
+  startRide(kmh: number) {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master) return;
+    this.engineOn();
+    this.speed(kmh);
+    if (this.ambience) return;
+    const t = ctx.currentTime;
     const amb = ctx.createGain();
     amb.gain.setValueAtTime(0, t);
-    amb.gain.linearRampToValueAtTime(0.05, t + 1.5);
+    amb.gain.linearRampToValueAtTime(0.04, t + 1.5);
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.value = 500;
@@ -113,33 +161,21 @@ class Sound {
     src.connect(lp).connect(amb).connect(master);
     src.start(t);
     this.ambience = amb;
+    this.ambienceSrc = src;
   }
 
-  speed(kmh: number) {
-    const ctx = this.ctx;
-    if (!ctx || !this.engine) return;
-    const k = Math.max(0, Math.min(1, (kmh - KMH_MIN) / (KMH_MAX - KMH_MIN)));
-    const f = 42 + 50 * k;
-    const t = ctx.currentTime;
-    this.engine.osc[0]!.frequency.setTargetAtTime(f, t, 0.35);
-    this.engine.osc[1]!.frequency.setTargetAtTime(f, t, 0.35);
-    this.engine.filter.frequency.setTargetAtTime(260 + 600 * k, t, 0.35);
-  }
-
+  // The ride is over: traffic fades, the bike settles back to idle.
   endRide() {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
-    const engine = this.engine;
+    this.speed(0);
     const amb = this.ambience;
-    this.engine = null;
+    const src = this.ambienceSrc;
     this.ambience = null;
-    if (engine) {
-      engine.gain.gain.cancelScheduledValues(t);
-      engine.gain.gain.setTargetAtTime(0, t, 0.6);
-      engine.osc.forEach((o, i) => o.stop(t + (i === 2 ? 0.05 : 3)));
-    }
+    this.ambienceSrc = null;
     if (amb) amb.gain.setTargetAtTime(0, t, 1.2);
+    src?.stop(t + 6);
   }
 
   private tone(type: OscillatorType, freq: number, at: number, dur: number, vol: number, to?: number) {

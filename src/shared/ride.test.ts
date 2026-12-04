@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GATE_COUNT, MAX_ANSWER, dayNumber, difficultyFor, generateRide, utcDateKey } from './ride.ts';
+import { GATE_COUNT, MAX_ANSWER, WARMUP, dayNumber, difficultyFor, generateRide, utcDateKey } from './ride.ts';
 
 const addDays = (key: string, n: number): string => utcDateKey(new Date(Date.parse(key) + n * 86_400_000));
 
@@ -66,4 +66,20 @@ test('each twist lands on its weekday and plain days have none', () => {
   assert.deepEqual(toll.gates.filter((g) => g.plus !== undefined).map((g) => g.index), [4, 9, 14]);
   const golden = week[4]!.twist!.goldenGate!;
   assert.ok(golden >= 4 && golden <= 12);
+});
+
+test('every ride, even Sunday, opens with three easy warm-up signs', () => {
+  for (let d = 0; d < 60; d++) {
+    const ride = generateRide(addDays('2026-12-01', d));
+    const warm = ride.gates.slice(0, WARMUP);
+    assert.equal(warm[0]!.op, '+', ride.date);
+    assert.equal(warm[2]!.op, '×', ride.date);
+    for (const g of warm) {
+      assert.ok(g.answer <= 30, `${ride.date}: ${g.text} = ${g.answer}`);
+      assert.ok(g.a <= 25 && g.b <= 9, `${ride.date}: ${g.text}`);
+    }
+    // the rest of the ride keeps the day's full mix of operations
+    const count = (op: string) => ride.gates.filter((g) => g.op === op).length;
+    if (ride.twist?.id !== 'toll-plaza') assert.equal(count('÷'), 3, ride.date);
+  }
 });
