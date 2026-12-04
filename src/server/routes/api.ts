@@ -2,13 +2,13 @@ import { Hono } from 'hono';
 import { reddit } from '@devvit/web/server';
 import type { ScoreRequest, ScoreResponse, ShareResponse, StartResponse, TodayResponse } from '../../shared/api';
 import { generateRide } from '../../shared/ride';
-import { postDate } from '../core/post';
+import { postRideId } from '../core/post';
 import { getBoard, getCommunity, getGhosts, getMine, getStreak, hasAttempt, shareRun, startAttempt, submitRun } from '../core/runs';
 
 export const api = new Hono();
 
 api.get('/today', async (c) => {
-  const date = postDate();
+  const date = postRideId();
   const user = (await reddit.getCurrentUsername()) ?? null;
   const ride = generateRide(date);
   const [board, mine, used, streak, ghosts, community] = await Promise.all([
@@ -17,7 +17,7 @@ api.get('/today', async (c) => {
     user ? hasAttempt(date, user) : false,
     user ? getStreak(user) : 0,
     getGhosts(date, user, ride),
-    getCommunity(date),
+    getCommunity(ride.date),
   ]);
   return c.json<TodayResponse>({
     type: 'today',
@@ -34,11 +34,11 @@ api.get('/today', async (c) => {
 
 api.post('/start', async (c) => {
   const user = await reddit.getCurrentUsername();
-  return c.json<StartResponse>({ type: 'start', ranked: user ? await startAttempt(postDate(), user) : false });
+  return c.json<StartResponse>({ type: 'start', ranked: user ? await startAttempt(postRideId(), user) : false });
 });
 
 api.post('/score', async (c) => {
-  const date = postDate();
+  const date = postRideId();
   const user = await reddit.getCurrentUsername();
   if (!user) {
     return c.json<ScoreResponse>({ type: 'score', ranked: false, reason: 'not logged in', board: await getBoard(date, null) });
@@ -51,7 +51,7 @@ api.post('/score', async (c) => {
 api.post('/share', async (c) => {
   const user = await reddit.getCurrentUsername();
   if (!user) return c.json<ShareResponse>({ type: 'share', ok: false, text: '', reason: 'not logged in' });
-  const date = postDate();
+  const date = postRideId();
   return c.json<ShareResponse>({ type: 'share', ...(await shareRun(date, user, generateRide(date))) });
 });
 

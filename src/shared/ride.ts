@@ -34,7 +34,12 @@ export type Twist = {
   lateSigns: boolean; // signs come out of the fog later (visual only)
 };
 
+// Two rides a day, 12 hours apart: a morning ride and a night ride.
+export type Slot = 'morning' | 'night';
+
 export type Ride = {
+  id: string; // the ride's key: '2026-12-04' for the morning ride, '2026-12-04-night' for the night ride
+  slot: Slot;
   date: string;
   day: number;
   difficulty: Difficulty;
@@ -289,11 +294,37 @@ const warmupOps = (r: Rand, mixed: Op[]): Op[] => {
 
 const OP_MIX: Op[] = ['+', '+', '+', '+', '−', '−', '−', '−', '×', '×', '×', '×', '÷', '÷', '÷'];
 
-export const generateRide = (dateKey: string): Ride => {
-  const r = mulberry32(hash(`fogride:${dateKey}`));
+export const rideId = (dateKey: string, slot: Slot): string => (slot === 'night' ? `${dateKey}-night` : dateKey);
+
+// '2026-12-04' or '2026-12-04-night' -> its date and slot; null if it is neither.
+export const parseRideId = (id: string): { date: string; slot: Slot } | null => {
+  const m = /^(\d{4}-\d{2}-\d{2})(-night)?$/.exec(id);
+  return m ? { date: m[1]!, slot: m[2] ? 'night' : 'morning' } : null;
+};
+
+// UTC times the two posts go up: 00:30 (6:00 AM in Delhi) and 12:30 (6:00 PM).
+export const MORNING_POST_UTC_MIN = 30;
+export const NIGHT_POST_UTC_MIN = 12 * 60 + 30;
+
+// The ride that is current at a moment: the latest one already posted.
+export const currentRideId = (now: Date): string => {
+  const min = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const today = utcDateKey(now);
+  if (min >= NIGHT_POST_UTC_MIN) return rideId(today, 'night');
+  if (min >= MORNING_POST_UTC_MIN) return rideId(today, 'morning');
+  return rideId(utcDateKey(new Date(now.getTime() - MS_PER_DAY)), 'night');
+};
+
+export const generateRide = (id: string): Ride => {
+  const parsed = parseRideId(id) ?? { date: id, slot: 'morning' as const };
+  const dateKey = parsed.date;
+  const slot = parsed.slot;
+  // the morning ride keeps the original seed, so rides posted before night rides existed stay the same
+  const r = mulberry32(hash(slot === 'night' ? `fogride:${dateKey}:night` : `fogride:${dateKey}`));
   const day = dayNumber(dateKey);
   const difficulty = difficultyFor(dateKey);
-  const route = ROUTES[(((day - 1) % ROUTES.length) + ROUTES.length) % ROUTES.length] ?? ROUTES[0]!;
+  const routeIndex = day - 1 + (slot === 'night' ? 3 : 0);
+  const route = ROUTES[((routeIndex % ROUTES.length) + ROUTES.length) % ROUTES.length] ?? ROUTES[0]!;
   const ops = warmupOps(r, shuffle(r, OP_MIX));
   const seen = new Set<string>();
 
@@ -331,6 +362,8 @@ export const generateRide = (dateKey: string): Ride => {
   }
 
   return {
+    id: rideId(dateKey, slot),
+    slot,
     date: dateKey,
     day,
     difficulty,

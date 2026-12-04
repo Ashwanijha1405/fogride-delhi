@@ -13,14 +13,18 @@ import type { TodayResponse } from '../shared/api';
 import { saveMode, savedMode, type Mode } from './mode';
 import { Skyline } from './scene/skyline';
 
-const useToday = () => {
+// the night post shows the night city, the morning post the dawn
+const useToday = (setMode: (m: Mode) => void) => {
   const [today, setToday] = useState<TodayResponse | null>(null);
   useEffect(() => {
     fetch('/api/today')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: TodayResponse | null) => setToday(data))
+      .then((data: TodayResponse | null) => {
+        setToday(data);
+        if (data) setMode(data.ride.slot === 'night' ? 'night' : 'dawn');
+      })
       .catch((err: unknown) => console.error('Failed to load today', err));
-  }, []);
+  }, [setMode]);
   return today;
 };
 
@@ -32,8 +36,8 @@ const ridersLine = (t: TodayResponse) => {
 };
 
 export const Splash = () => {
-  const today = useToday();
   const [mode, setMode] = useState<Mode>(savedMode);
+  const today = useToday(setMode);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const skyRef = useRef<Skyline | null>(null);
   const ghosts = today ? Math.min(2, today.board.total) : 2;
@@ -78,7 +82,10 @@ export const Splash = () => {
           <p className="land-day">
             {today ? (
               <>
-                <b>Day {today.ride.day}</b> on {today.ride.route.en}. {ridersLine(today)}
+                <b>
+                  Day {today.ride.day} {today.ride.slot === 'night' ? 'night ride' : 'morning ride'}
+                </b>{' '}
+                on {today.ride.route.en}. {ridersLine(today)}
               </>
             ) : (
               'Checking the fog…'

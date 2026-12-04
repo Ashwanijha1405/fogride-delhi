@@ -20,8 +20,8 @@
   "menu": {
     "items": [
       {
-        "label": "Post today's Fog Ride",
-        "description": "Creates the daily ride post",
+        "label": "Post the current Fog Ride",
+        "description": "Posts the morning or night ride that is due now",
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/post-create"
@@ -48,9 +48,13 @@
   },
   "scheduler": {
     "tasks": {
-      "daily-post": {
-        "endpoint": "/internal/scheduler/daily-post",
-        "cron": "1 0 * * *"
+      "morning-post": {
+        "endpoint": "/internal/scheduler/morning-post",
+        "cron": "30 0 * * *"
+      },
+      "night-post": {
+        "endpoint": "/internal/scheduler/night-post",
+        "cron": "30 12 * * *"
       }
     }
   }

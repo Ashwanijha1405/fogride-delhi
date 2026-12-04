@@ -68,6 +68,9 @@ const coachText = (s: RideState): string | null => {
   return null;
 };
 
+const slotName = (ride: Ride) => (ride.slot === 'night' ? 'Night ride' : 'Morning ride');
+const modeFor = (ride: Ride): Mode => (ride.slot === 'night' ? 'night' : 'dawn');
+
 type Field = Pick<TodayResponse, 'ghosts' | 'field' | 'fieldTotal' | 'community'>;
 type Mark = { kind: 'passed' | 'lost'; at: number };
 type Race = { ahead: (boolean | null)[]; marks: (Mark | null)[]; delta: { text: string; up: boolean; at: number } | null };
@@ -220,7 +223,7 @@ const BoardList = ({ board }: { board: Board }) => {
   return (
     <div className="fr-board">
       <div className="fr-board-head">
-        <span>Today's riders</span>
+        <span>This ride's riders</span>
         <b>{board.me ? `You're ${ordinal(board.me.rank)} of ${board.total}` : `${board.total} ranked`}</b>
       </div>
       {shown.map(row)}
@@ -258,7 +261,7 @@ const RivalGoal = ({ ghosts }: { ghosts: Ghost[] }) => {
   if (!rival?.ms) return null;
   return (
     <p className="fr-goal">
-      <span>Your rival today</span>
+      <span>Your rival</span>
       <b>
         Beat {ghostName(rival)} · {seconds(rival.ms)} s
       </b>
@@ -290,7 +293,7 @@ const Start = ({ today, onStart, onHowTo }: { today: TodayResponse; onStart: () 
   const { ride, attempt, mine } = today;
   return (
     <div className="fr-panel">
-      <p className="fr-dim">Fog Ride #{ride.day}</p>
+      <p className="fr-dim">Fog Ride #{ride.day} · {slotName(ride)}</p>
       <h1>{ride.route.en}</h1>
       {mine ? (
         <>
@@ -298,7 +301,7 @@ const Start = ({ today, onStart, onHowTo }: { today: TodayResponse; onStart: () 
             <div>
               <b>{seconds(mine.ms)}s</b>
               <Lanes results={mine.results} current={-1} />
-              <span className="fr-score">Today's ranked ride is done. Come back tomorrow for a new road.</span>
+              <span className="fr-score">Your ranked ride is done. A new road comes out at 6 AM and 6 PM.</span>
             </div>
           </div>
           <BoardList board={today.board} />
@@ -311,8 +314,8 @@ const Start = ({ today, onStart, onHowTo }: { today: TodayResponse; onStart: () 
       <TwistCard ride={ride} />
       {!mine && <RivalGoal ghosts={today.ghosts} />}
       <CommunityMeter c={today.community} />
-      {attempt === 'open' && <p className="fr-dim">Your first ride today counts for the leaderboard. One ranked ride a day.</p>}
-      {attempt === 'used' && !mine && <p className="fr-dim">Your ranked ride today was started but not finished. Practice rides don't count.</p>}
+      {attempt === 'open' && <p className="fr-dim">Your first ride on this road counts for the leaderboard. A new road every 12 hours.</p>}
+      {attempt === 'used' && !mine && <p className="fr-dim">Your ranked ride on this road was started but not finished. Practice rides don't count.</p>}
       {attempt === 'none' && <p className="fr-dim">Log in to Reddit to get on the leaderboard. You can still ride.</p>}
       <Streak days={today.streak} />
       <button type="button" className={`fr-btn${attempt === 'open' ? '' : ' quiet'}`} onClick={onStart}>
@@ -385,7 +388,7 @@ const Finish = ({
   const ms = res?.ranked ? res.mine.ms : finalTimeMs(state);
   return (
     <div className="fr-panel fr-finish">
-      <p className="fr-dim">Fog Ride #{ride.day} · {ride.route.en}</p>
+      <p className="fr-dim">Fog Ride #{ride.day} · {slotName(ride)} · {ride.route.en}</p>
       <div className="fr-result">
         <div>
           <b>{seconds(ms)}s</b>
@@ -481,7 +484,11 @@ const App = () => {
 
   useEffect(() => {
     getJson<TodayResponse>('/api/today')
-      .then(setToday)
+      .then((t) => {
+        setToday(t);
+        // the night ride is ridden at night and the morning ride at dawn; the toggle still overrides
+        setMode(modeFor(t.ride));
+      })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Unknown error'));
   }, []);
 
@@ -513,12 +520,12 @@ const App = () => {
       <div className="vignette" />
       {error && (
         <div className="fr-panel">
-          <p>Today's ride didn't load ({error}). Close and reopen the post to try again.</p>
+          <p>This ride didn't load ({error}). Close and reopen the post to try again.</p>
         </div>
       )}
       {!error && !today && (
         <div className="fr-panel">
-          <p className="fr-dim">Loading today's ride…</p>
+          <p className="fr-dim">Loading the ride…</p>
         </div>
       )}
       {today && (

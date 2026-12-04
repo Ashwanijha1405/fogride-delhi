@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GATE_COUNT, MAX_ANSWER, WARMUP, dayNumber, difficultyFor, generateRide, utcDateKey } from './ride.ts';
+import { GATE_COUNT, MAX_ANSWER, WARMUP, currentRideId, parseRideId, dayNumber, difficultyFor, generateRide, utcDateKey } from './ride.ts';
 
 const addDays = (key: string, n: number): string => utcDateKey(new Date(Date.parse(key) + n * 86_400_000));
 
@@ -82,4 +82,25 @@ test('every ride, even Sunday, opens with three easy warm-up signs', () => {
     const count = (op: string) => ride.gates.filter((g) => g.op === op).length;
     if (ride.twist?.id !== 'toll-plaza') assert.equal(count('÷'), 3, ride.date);
   }
+});
+
+test('two rides a day: the night ride is its own ride on another road', () => {
+  const morning = generateRide('2026-12-05');
+  const night = generateRide('2026-12-05-night');
+  assert.equal(morning.slot, 'morning');
+  assert.equal(night.slot, 'night');
+  assert.equal(night.id, '2026-12-05-night');
+  assert.equal(night.day, morning.day);
+  assert.notDeepEqual(night.gates.map((g) => g.text), morning.gates.map((g) => g.text));
+  assert.notEqual(night.route.en, morning.route.en);
+  assert.equal(night.twist?.id, morning.twist?.id);
+  assert.deepEqual(parseRideId('2026-12-05-night'), { date: '2026-12-05', slot: 'night' });
+  assert.equal(parseRideId('nope'), null);
+});
+
+test('the current ride switches at 00:30 and 12:30 UTC', () => {
+  assert.equal(currentRideId(new Date('2026-12-05T00:10:00Z')), '2026-12-04-night');
+  assert.equal(currentRideId(new Date('2026-12-05T00:30:00Z')), '2026-12-05');
+  assert.equal(currentRideId(new Date('2026-12-05T12:29:00Z')), '2026-12-05');
+  assert.equal(currentRideId(new Date('2026-12-05T12:30:00Z')), '2026-12-05-night');
 });

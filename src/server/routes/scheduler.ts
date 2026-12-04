@@ -1,16 +1,23 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { rideId, utcDateKey, type Slot } from '../../shared/ride';
 import { ensureDailyPost } from '../core/post';
 
 export const scheduler = new Hono();
 
-// Runs a minute after midnight UTC (5:31 AM in Delhi), when the new ride starts.
-scheduler.post('/daily-post', async (c) => {
+// Two rides a day: 00:30 UTC (6:00 AM in Delhi) and 12:30 UTC (6:00 PM).
+const post = (slot: Slot) => async (c: Context) => {
+  const id = rideId(utcDateKey(new Date()), slot);
   try {
-    const { id, created } = await ensureDailyPost();
-    console.log(created ? `Daily post created: ${id}` : `Daily post already exists: ${id || 'in progress'}`);
+    const { id: postId, created } = await ensureDailyPost(id);
+    console.log(created ? `Posted ${id}: ${postId}` : `Post for ${id} already exists: ${postId || 'in progress'}`);
     return c.json({ status: 'ok' }, 200);
   } catch (error) {
-    console.error(`Daily post failed: ${error}`);
+    console.error(`Posting ${id} failed: ${error}`);
     return c.json({ status: 'error' }, 500);
   }
-});
+};
+
+scheduler.post('/morning-post', post('morning'));
+scheduler.post('/night-post', post('night'));
+// the old daily task, kept so an install that still schedules it posts the morning ride
+scheduler.post('/daily-post', post('morning'));

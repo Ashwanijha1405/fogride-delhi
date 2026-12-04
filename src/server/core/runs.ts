@@ -9,7 +9,8 @@ import {
   type GateResult,
 } from '../../shared/rideState';
 
-// Redis layout, all per ride date (YYYY-MM-DD):
+// Redis layout. {ride} is a ride id: 2026-12-04 (morning) or 2026-12-04-night.
+// Streaks and the fog meter count calendar days ({date}), so both rides feed them.
 //   att:{date}    hash  user -> server ms when their ranked ride started (one per day)
 //   lb:{date}     zset  user -> final ms, lowest first
 //   runs:{date}   hash  user -> StoredRun JSON (splits feed the ghost riders)
@@ -141,11 +142,11 @@ export const submitRun = async (
   };
   // hSetNX is the guard: a second submit of the same day changes nothing.
   if ((await redis.hSetNX(key.runs(date), user, JSON.stringify(run))) !== 1)
-    return notRanked('already ranked today');
+    return notRanked('already ranked on this ride');
   await redis.zAdd(key.lb(date), { member: user, score: run.ms });
   await Promise.all([
-    bumpStreak(date, user),
-    redis.incrBy(key.clear(date), run.right),
+    bumpStreak(ride.date, user),
+    redis.incrBy(key.clear(ride.date), run.right),
     redis.hSet(key.rider(user), { last: String(run.ms) }),
   ]);
 
@@ -155,7 +156,7 @@ export const submitRun = async (
     mine: toSummary(run),
     board: await getBoard(date, user),
     streak: await getStreak(user),
-    community: await getCommunity(date),
+    community: await getCommunity(ride.date),
   };
 };
 
@@ -215,7 +216,8 @@ export const shareText = async (date: string, user: string, ride: Ride): Promise
   if (!mine || !board.me) return null;
   const lanes = mine.results.map((r) => (r === 'right' ? '🟨' : '🟥')).join('');
   const fire = streak > 1 ? ` · 🔥${streak}` : '';
-  return `Fog Ride #${ride.day} · ${ride.route.en}
+  const when = ride.slot === 'night' ? '🌙' : '🌅';
+  return `Fog Ride #${ride.day} ${when} · ${ride.route.en}
 
 🏍️ ${(mine.ms / 1000).toFixed(1)} s · ${ordinal(board.me.rank)} of ${board.total}${fire}
 
@@ -227,7 +229,7 @@ export const shareRun = async (date: string, user: string, ride: Ride) => {
   if (!text) return { ok: false, text: '', reason: 'no ranked ride to share' };
   const postId = context.postId;
   if (!postId) return { ok: false, text, reason: 'no post' };
-  if ((await redis.hSetNX(`shared:${date}`, user, '1')) !== 1) return { ok: false, text, reason: 'already shared today' };
+  if ((await redis.hSetNX(`shared:${date}`, user, '1')) !== 1) return { ok: false, text, reason: 'already shared this ride' };
   try {
     await reddit.submitComment({ id: postId, text, runAs: 'USER' });
     return { ok: true, text };
