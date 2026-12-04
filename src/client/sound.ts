@@ -19,8 +19,11 @@ const IDLE_FIRING = 5.8; // thumps a second at idle
 const AIR_IDLE = 0.018;
 
 const START_END = 2.2; // the clip's first seconds: the engine catching
-const LOOP_FROM = 12.9; // a steady stretch at about 17 firings a second
-const LOOP_TO = 14.7;
+// The steadiest stretch of the recording: about 15 firings a second with no
+// blips. The old 12.9-14.7 s loop held a dip and a re-rev, so every 1.7 s it
+// sounded like the bike was starting again.
+const LOOP_FROM = 3.7;
+const LOOP_TO = 6.6;
 const SAMPLE_GAIN = 0.55;
 const PASS_GAIN = 0.35;
 
@@ -65,6 +68,43 @@ const loopOf = (ctx: BaseAudioContext, src: AudioBuffer, from: number, to: numbe
   return out;
 };
 
+// Evens out the loudness of a loop so no swell repeats: each 60 ms window is
+// scaled toward the loop's average level, with the gain itself smoothed.
+const flatten = (buf: AudioBuffer): AudioBuffer => {
+  const rate = buf.sampleRate;
+  const win = Math.floor(0.06 * rate);
+  const n = Math.ceil(buf.length / win);
+  const level = new Float32Array(n);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let w = 0; w < n; w++) {
+      let sum = 0;
+      for (let i = w * win; i < Math.min(d.length, (w + 1) * win); i++) sum += (d[i] ?? 0) ** 2;
+      level[w] = (level[w] ?? 0) + sum / win;
+    }
+  }
+  const rms = Array.from(level, (v) => Math.sqrt(v / buf.numberOfChannels));
+  const mean = rms.reduce((a, b) => a + b, 0) / n;
+  // the loop wraps, so neighbours wrap too
+  const gain = rms.map((_, w) => {
+    const near = [-1, 0, 1].map((o) => rms[(w + o + n) % n] ?? mean);
+    const smooth = (near[0]! + 2 * near[1]! + near[2]!) / 4;
+    return Math.min(1.6, Math.max(0.6, mean / Math.max(smooth, 1e-4)));
+  });
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < d.length; i++) {
+      const pos = i / win - 0.5;
+      const w0 = Math.floor(pos);
+      const f = pos - w0;
+      const g0 = gain[(w0 + n) % n]!;
+      const g1 = gain[(w0 + 1) % n]!;
+      d[i] = (d[i] ?? 0) * (g0 + (g1 - g0) * f);
+    }
+  }
+  return buf;
+};
+
 class Sound {
   on = savedOn();
   private ctx: AudioContext | null = null;
@@ -86,7 +126,7 @@ class Sound {
       const [engine, pass] = await Promise.all([get('bike-350'), get('bike-pass')]);
       const ready = {
         start: slice(ctx, engine, 0, START_END),
-        loop: loopOf(ctx, engine, LOOP_FROM, LOOP_TO, 0.12),
+        loop: flatten(loopOf(ctx, engine, LOOP_FROM, LOOP_TO, 0.3)),
         pass: slice(ctx, pass, 1.4, 5.2),
       };
       this.ready = ready;
@@ -335,8 +375,8 @@ class Sound {
       this.air.filter.frequency.setTargetAtTime(k < 0 ? 900 : 1000 + 900 * k, t, 0.8);
     }
     if (this.sampled) {
-      // the loop was recorded at about 17 firings a second
-      this.sampled.loop.playbackRate.setTargetAtTime(k < 0 ? 0.68 : 0.86 + 0.5 * k, t, 0.5);
+      // the loop was recorded at about 15 firings a second: idle near 12, riding 15 to 24
+      this.sampled.loop.playbackRate.setTargetAtTime(k < 0 ? 0.8 : 1 + 0.6 * k, t, 0.5);
       this.sampled.tone.frequency.setTargetAtTime(k < 0 ? 1800 : 2400 + 1600 * k, t, 0.5);
       this.sampled.out.gain.setTargetAtTime(k < 0 ? SAMPLE_GAIN * 0.8 : SAMPLE_GAIN, t, 0.6);
       return;
