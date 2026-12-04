@@ -19,13 +19,13 @@ const IDLE_FIRING = 5.8; // thumps a second at idle
 const AIR_IDLE = 0.018;
 
 const START_END = 2.2; // the clip's first seconds: the engine catching
-// The steadiest stretch of the recording: about 15 firings a second with no
-// blips. The old 12.9-14.7 s loop held a dip and a re-rev, so every 1.7 s it
-// sounded like the bike was starting again.
-const LOOP_FROM = 3.7;
-const LOOP_TO = 6.6;
+// A short run of engine beats from the steadiest part of the recording, cut so
+// its end lines up with its start (the waveforms match at 0.96). Looped, it
+// beats evenly forever instead of wavering like the free-revving recording.
+const LOOP_FROM = 4.35;
+const LOOP_LEN = 0.5707;
 const SAMPLE_GAIN = 0.55;
-const PASS_GAIN = 0.35;
+const PASS_GAIN = 0.22;
 
 type Samples = { start: AudioBuffer; loop: AudioBuffer; pass: AudioBuffer };
 
@@ -66,6 +66,35 @@ const loopOf = (ctx: BaseAudioContext, src: AudioBuffer, from: number, to: numbe
     }
   }
   return out;
+};
+
+// Nudges the loop length within a few ms so the end matches the start exactly
+// on this device's decode.
+const matchLength = (buf: AudioBuffer, from: number, len: number): number => {
+  const d = buf.getChannelData(0);
+  const r = buf.sampleRate;
+  const a = Math.floor(from * r);
+  const w = Math.floor(0.05 * r);
+  let best = Math.floor(len * r);
+  let bestC = -Infinity;
+  for (let l = Math.floor((len - 0.006) * r); l <= Math.floor((len + 0.006) * r); l++) {
+    let sum = 0;
+    let ea = 0;
+    let eb = 0;
+    for (let i = 0; i < w; i += 2) {
+      const x = d[a + i] ?? 0;
+      const y = d[a + l + i] ?? 0;
+      sum += x * y;
+      ea += x * x;
+      eb += y * y;
+    }
+    const c = sum / Math.sqrt(ea * eb + 1e-12);
+    if (c > bestC) {
+      bestC = c;
+      best = l;
+    }
+  }
+  return best / r;
 };
 
 // Evens out the loudness of a loop so no swell repeats: each 60 ms window is
@@ -126,7 +155,7 @@ class Sound {
       const [engine, pass] = await Promise.all([get('bike-350'), get('bike-pass')]);
       const ready = {
         start: slice(ctx, engine, 0, START_END),
-        loop: flatten(loopOf(ctx, engine, LOOP_FROM, LOOP_TO, 0.3)),
+        loop: flatten(loopOf(ctx, engine, LOOP_FROM - 0.012, LOOP_FROM + matchLength(engine, LOOP_FROM, LOOP_LEN), 0.012)),
         pass: slice(ctx, pass, 1.4, 5.2),
       };
       this.ready = ready;
@@ -375,9 +404,9 @@ class Sound {
       this.air.filter.frequency.setTargetAtTime(k < 0 ? 900 : 1000 + 900 * k, t, 0.8);
     }
     if (this.sampled) {
-      // the loop was recorded at about 15 firings a second: idle near 12, riding 15 to 24
-      this.sampled.loop.playbackRate.setTargetAtTime(k < 0 ? 0.8 : 1 + 0.6 * k, t, 0.5);
-      this.sampled.tone.frequency.setTargetAtTime(k < 0 ? 1800 : 2400 + 1600 * k, t, 0.5);
+      // slow glides, so the note holds steady while speed moves with each answer
+      this.sampled.loop.playbackRate.setTargetAtTime(k < 0 ? 0.82 : 0.95 + 0.3 * k, t, 1.6);
+      this.sampled.tone.frequency.setTargetAtTime(k < 0 ? 1800 : 2400 + 1200 * k, t, 1.6);
       this.sampled.out.gain.setTargetAtTime(k < 0 ? SAMPLE_GAIN * 0.8 : SAMPLE_GAIN, t, 0.6);
       return;
     }
@@ -466,7 +495,7 @@ class Sound {
     const t = ctx.currentTime;
     if (this.ready) {
       // a recorded bike going past, at most once every 2.5 s so a burst of overtakes doesn't pile up
-      if (t - this.lastPass < 2.5) return;
+      if (t - this.lastPass < 4) return;
       this.lastPass = t;
       const src = ctx.createBufferSource();
       src.buffer = this.ready.pass;
