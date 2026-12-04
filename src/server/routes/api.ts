@@ -54,3 +54,14 @@ api.post('/share', async (c) => {
   const date = postDate();
   return c.json<ShareResponse>({ type: 'share', ...(await shareRun(date, user, generateRide(date))) });
 });
+
+// Explicit opt-in: only called when the rider taps "Join".
+api.post('/subscribe', async (c) => {
+  try {
+    await reddit.subscribeToCurrentSubreddit();
+    return c.json({ ok: true });
+  } catch (err) {
+    console.error(`Subscribe failed: ${err}`);
+    return c.json({ ok: false });
+  }
+});

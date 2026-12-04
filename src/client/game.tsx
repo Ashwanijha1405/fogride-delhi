@@ -9,7 +9,7 @@ import '@fontsource/mukta/600.css';
 
 import { StrictMode, createContext, useCallback, useContext, useEffect, useReducer, useRef, useState } from 'react';
 import { FogRoad } from './scene/road';
-import { seenTutorial } from './seen';
+import { markSeen, seenTutorial } from './seen';
 import { sound } from './sound';
 import { Tutorial } from './tutorial';
 import { saveMode, savedMode, type Mode } from './mode';
@@ -55,6 +55,17 @@ const flashText = (kind: 'right' | 'wrong' | 'miss', s: RideState) => {
   if (kind === 'right' && s.goldenGate !== null && s.gate - 1 === s.goldenGate) return 'Golden sign · −3 s';
   if (kind === 'wrong' && s.wrongPenaltyMs > 1000) return 'Auto cut in · +2 s';
   return FLASH_TEXT[kind];
+};
+
+// First ride only: one short hint at a time, at the moment it matters.
+const coachText = (s: RideState): string | null => {
+  if (s.last?.kind === 'wrong' && s.wrongs === 1 && s.now - s.last.at < 2600)
+    return `Wrong try: +${s.wrongPenaltyMs / 1000} s. Keep typing`;
+  if (s.last?.kind === 'miss' && s.now - s.last.at < 2600) return 'Missed: +3 s. Skip if you are stuck';
+  if (s.gate === 0) return s.typed ? 'Right answers speed you up' : 'Type the answer on the keypad';
+  if (s.gate === 1 || s.gate === 2) return 'Pale riders are today’s Redditors. Pass them';
+  if (s.gate === 3 && s.now - s.gateStartedAt < 2500) return 'Warm-up done. Signs get harder now';
+  return null;
 };
 
 type Field = Pick<TodayResponse, 'ghosts' | 'field' | 'fieldTotal' | 'community'>;
@@ -157,12 +168,12 @@ const Riding = ({
         <small>KM/H</small>
       </div>
       {recent && <div className={`fr-flash ${recent}`}>{flashText(recent, state)}</div>}
-      {coach && state.gate === 0 && (
-        <div className="fr-coach" role="status">
-          {state.typed ? 'Keep going, the sign is still coming' : 'Type the answer on the keypad'}
+      {coach && coachText(state) && (
+        <div className="fr-coach" role="status" key={coachText(state)}>
+          {coachText(state)}
         </div>
       )}
-      <div className={`fr-pad${coach && state.gate === 0 ? ' coach' : ''}`}>
+      <div className={`fr-pad${coach && state.gate === 0 && !state.typed ? ' coach' : ''}`}>
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
           <button key={d} type="button" className="fr-key" onPointerDown={() => input(d)}>
             {d}
@@ -314,6 +325,27 @@ const Start = ({ today, onStart, onHowTo }: { today: TodayResponse; onStart: () 
   );
 };
 
+// Subscribes the rider to the subreddit so tomorrow's ride shows up in their feed. Only on tap.
+const JoinButton = ({ subreddit }: { subreddit: string }) => {
+  const [state, setState] = useState<'idle' | 'sending' | 'done' | 'failed'>('idle');
+  const join = () => {
+    setState('sending');
+    getJson<{ ok: boolean }>('/api/subscribe', { method: 'POST' })
+      .then((r) => setState(r.ok ? 'done' : 'failed'))
+      .catch(() => setState('failed'));
+  };
+  if (state === 'done') return <p className="fr-note">Joined r/{subreddit}. Tomorrow's road will be in your feed.</p>;
+  // a new road every morning: give the rider a reason to come back
+  return (
+    <>
+      <button type="button" className="fr-btn quiet" onClick={join} disabled={state === 'sending'}>
+        🔔 Join r/{subreddit}
+      </button>
+      {state === 'failed' && <p className="fr-note">Couldn't join right now.</p>}
+    </>
+  );
+};
+
 // Posts the rider's result as a comment from their account. Only on tap.
 const ShareButton = () => {
   const [state, setState] = useState<'idle' | 'sending' | 'done' | string>('idle');
@@ -352,7 +384,7 @@ const Finish = ({
   const res = submit.status === 'done' ? submit.res : null;
   const ms = res?.ranked ? res.mine.ms : finalTimeMs(state);
   return (
-    <div className="fr-panel">
+    <div className="fr-panel fr-finish">
       <p className="fr-dim">Fog Ride #{ride.day} · {ride.route.en}</p>
       <div className="fr-result">
         <div>
@@ -383,7 +415,10 @@ const Finish = ({
       {res?.ranked && <CommunityMeter c={res.community} gained={res.mine.right} />}
       {res?.ranked && <Streak days={res.streak} />}
       {res?.ranked && <ShareButton />}
-      <button type="button" className="fr-btn quiet" onClick={onAgain}>Practice ride</button>
+      {res?.ranked && res.community.subreddit && <JoinButton subreddit={res.community.subreddit} />}
+      <button type="button" className={res?.ranked ? 'fr-link' : 'fr-btn quiet'} onClick={onAgain}>
+        Practice ride
+      </button>
     </div>
   );
 };
@@ -426,8 +461,8 @@ const App = () => {
     setMode(next);
   };
   const [ranked, setRanked] = useState<Promise<boolean>>(() => Promise.resolve(false));
-  // 'first': shown before a new rider's first ride; 'again': opened from the link.
-  const [tut, setTut] = useState<'first' | 'again' | null>(null);
+  // The How to ride cards, opened from the link on the Start screen.
+  const [tut, setTut] = useState<'again' | null>(null);
   const [coach, setCoach] = useState(false);
 
   // The first touch anywhere starts the bike idling: browsers allow sound only after a tap.
@@ -452,9 +487,10 @@ const App = () => {
 
   const start = () => {
     sound.unlock();
-    if (runKey === 0 && !seenTutorial() && tut === null) {
-      setTut('first');
-      return;
+    // a new rider goes straight in, with hints on the road instead of cards up front
+    if (runKey === 0 && !seenTutorial()) {
+      markSeen();
+      setCoach(true);
     }
     if (today?.attempt === 'open') {
       setRanked(
@@ -500,15 +536,6 @@ const App = () => {
               </button>
               <SoundToggle />
               {tut === null && <Start today={today} onStart={start} onHowTo={() => setTut('again')} />}
-              {tut === 'first' && (
-                <Tutorial
-                  cta={today.attempt === 'open' ? 'Start ranked ride' : 'Start ride'}
-                  onDone={() => {
-                    setCoach(true);
-                    start();
-                  }}
-                />
-              )}
               {tut === 'again' && <Tutorial cta="Got it" onDone={() => setTut(null)} />}
             </>
           )}

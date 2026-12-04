@@ -84,7 +84,7 @@
 .fr-key:focus-visible, .fr-btn:focus-visible { outline: 3px solid var(--chalk); outline-offset: 2px; }
 
 /* start and finish panels */
-.fr-panel { position: absolute; inset: 0; z-index: 4; display: grid; align-content: end; gap: 14px; padding: 24px 20px max(24px, env(safe-area-inset-bottom)); }
+.fr-panel { position: absolute; inset: 0; z-index: 4; display: grid; align-content: safe end; overflow-y: auto; overscroll-behavior: contain; gap: 12px; padding: 24px 20px max(24px, env(safe-area-inset-bottom)); }
 .fr-panel h1 { font-family: var(--f-sign); font-weight: 900; font-size: 40px; line-height: 1; margin: 0; }
 .fr-panel p { margin: 0; color: var(--ink); max-width: 40ch; }
 .fr-dim { color: var(--ink-dim); font-size: 15px; }
@@ -141,7 +141,7 @@
 .fr-meter-bar { height: 6px; border-radius: 99px; background: rgba(242, 244, 238, 0.16); overflow: hidden; }
 .fr-meter-bar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--lane), var(--chalk)); transition: width 1.2s ease; }
 .fr-meter small { color: var(--ink-dim); font-size: 12.5px; }
-.fr-rival { font-family: var(--f-sign); font-weight: 800; font-size: 15px; text-align: center; }
+.fr-rival { font-family: var(--f-sign); font-weight: 800; font-size: 15px; text-align: center; justify-self: center; padding: 6px 12px; border-radius: 99px; background: rgba(12, 15, 15, 0.72); }
 .fr-rival.won { color: var(--lane); }
 .fr-rival.lost { color: #ffb4a8; }
 
@@ -180,3 +180,5 @@
 .fr-pad.coach .fr-key:not(.fn) { animation: fr-glow 1.4s ease-in-out infinite; }
 @keyframes fr-glow { 50% { border-color: rgba(227, 185, 60, 0.7); box-shadow: 0 0 14px rgba(227, 185, 60, 0.25); } }
 @media (prefers-reduced-motion: reduce) { .tut-card, .tut-sign, .tut-ghosts i, .fr-coach, .fr-pad.coach .fr-key { animation: none; } }
+
+.fr-finish { background: linear-gradient(to bottom, rgba(12, 15, 15, 0.35), rgba(12, 15, 15, 0.9) 40%); }

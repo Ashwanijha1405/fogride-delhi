@@ -98,8 +98,8 @@ const KEYPAD_PX = 250;
 // rides just ahead, and one a sign ahead is GHOST_GAP metres up the road.
 const TAG_H = 24;
 const GHOST_GAP = 13;
-const GHOST_BASE = -12;
-const GHOST_LANES = [-1.9, 2, -0.7];
+const GHOST_BASE = -17;
+const GHOST_LANES = [-2.5, 2.5, -1.1];
 
 export type GhostMark = 'passed' | 'lost' | null;
 type GhostRider = {
