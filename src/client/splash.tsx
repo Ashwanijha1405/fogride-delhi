@@ -11,6 +11,7 @@ import { StrictMode, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { TodayResponse } from '../shared/api';
 import { saveMode, savedMode, type Mode } from './mode';
+import { leagueFor, leagueLabel } from '../shared/league';
 import { Skyline } from './scene/skyline';
 
 // the night post shows the night city, the morning post the dawn
@@ -61,6 +62,8 @@ export const Splash = () => {
   };
 
   const streak = today?.streak ?? 0;
+  const points = today?.league ?? 0;
+  const league = leagueFor(points);
   return (
     <div className={`land grain ${mode}`}>
       <canvas ref={canvasRef} aria-hidden="true" />
@@ -103,14 +106,21 @@ export const Splash = () => {
               </span>
             </div>
           )}
-          {streak > 0 && (
+          {(streak > 0 || points > 0) && (
             <div className="land-streak">
-              <span className="fr-lanes">
-                {Array.from({ length: 7 }, (_, i) => (
-                  <i key={i} className={i < Math.min(streak, 7) ? 'right' : ''} />
-                ))}
+              <span>
+                {league.icon} {leagueLabel(league)}
               </span>
-              <span>{streak}-day streak</span>
+              {streak > 0 && (
+                <>
+                  <span className="fr-lanes">
+                    {Array.from({ length: 7 }, (_, i) => (
+                      <i key={i} className={i < Math.min(streak, 7) ? 'right' : ''} />
+                    ))}
+                  </span>
+                  <span>{streak}-day streak</span>
+                </>
+              )}
             </div>
           )}
           <button type="button" className="fr-btn" onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}>

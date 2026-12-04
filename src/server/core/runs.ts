@@ -1,6 +1,7 @@
 import { context, reddit, redis } from '@devvit/web/server';
 import type { Board, Community, RunSummary, ScoreResponse } from '../../shared/api';
 import { checkRun } from '../../shared/check';
+import { ridePoints } from '../../shared/league';
 import { paceBike, pickRival, spreadPick, type Ghost } from '../../shared/ghosts';
 import { utcDateKey, type Ride } from '../../shared/ride';
 import {
@@ -17,6 +18,7 @@ import {
 //   streak:{user} hash  last -> date of last ranked ride, count -> days in a row
 //   clear:{date}  int   right answers in ranked rides, the subreddit's shared fog meter
 //   rider:{user}  hash  last -> final ms of their latest ranked ride (picks their rival)
+//   league        zset  user -> lifetime league points (see shared/league.ts)
 const key = {
   att: (date: string) => `att:${date}`,
   lb: (date: string) => `lb:${date}`,
@@ -24,7 +26,12 @@ const key = {
   streak: (user: string) => `streak:${user}`,
   clear: (date: string) => `clear:${date}`,
   rider: (user: string) => `rider:${user}`,
+  league: 'league',
 };
+
+export const getLeague = async (user: string) => (await redis.zScore(key.league, user)) ?? 0;
+
+const pointsOf = (names: string[]) => Promise.all(names.map((n) => redis.zScore(key.league, n).then((p) => p ?? 0)));
 
 // About 13 perfect rides clear a day's kohra completely.
 const CLEAR_TARGET = 200;
@@ -68,12 +75,13 @@ export const getBoard = async (
     user ? redis.zScore(key.lb(date), user) : undefined,
     user ? redis.zRank(key.lb(date), user) : undefined,
   ]);
+  const pts = await pointsOf([...top.map((m) => m.member), ...(user ? [user] : [])]);
   return {
-    top: top.map((m, i) => ({ rank: i + 1, name: m.member, ms: m.score })),
+    top: top.map((m, i) => ({ rank: i + 1, name: m.member, ms: m.score, pts: pts[i] ?? 0 })),
     total,
     me:
       user && myMs !== undefined && myRank !== undefined
-        ? { rank: myRank + 1, name: user, ms: myMs }
+        ? { rank: myRank + 1, name: user, ms: myMs, pts: pts[top.length] ?? 0 }
         : null,
   };
 };
@@ -149,14 +157,22 @@ export const submitRun = async (
     redis.incrBy(key.clear(ride.date), run.right),
     redis.hSet(key.rider(user), { last: String(run.ms) }),
   ]);
+  const [rank, field, streak] = await Promise.all([
+    redis.zRank(key.lb(date), user),
+    redis.zCard(key.lb(date)),
+    getStreak(user),
+  ]);
+  const earned = ridePoints({ right: run.right, rank: (rank ?? 0) + 1, field, streak });
+  const after = await redis.zIncrBy(key.league, user, earned.total);
 
   return {
     type: 'score',
     ranked: true,
     mine: toSummary(run),
     board: await getBoard(date, user),
-    streak: await getStreak(user),
+    streak,
     community: await getCommunity(ride.date),
+    league: { before: after - earned.total, after, earned },
   };
 };
 

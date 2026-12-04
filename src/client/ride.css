@@ -182,3 +182,16 @@
 @media (prefers-reduced-motion: reduce) { .tut-card, .tut-sign, .tut-ghosts i, .fr-coach, .fr-pad.coach .fr-key { animation: none; } }
 
 .fr-finish { background: linear-gradient(to bottom, rgba(12, 15, 15, 0.35), rgba(12, 15, 15, 0.9) 40%); }
+
+/* Leagues */
+.fr-lg { font-style: normal; font-size: 12px; margin-right: 5px; }
+.fr-league { width: min(100%, 340px); display: grid; gap: 5px; padding: 8px 12px; border-radius: 12px;
+  background: rgba(12, 15, 15, 0.84); border: 1px solid var(--glass-line); backdrop-filter: blur(6px); text-align: left; }
+.fr-league.up { border-color: var(--sodium); box-shadow: 0 0 24px -8px rgba(242, 163, 58, 0.7); }
+.fr-league-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 15px; }
+.fr-league-head b { font-weight: 600; }
+.fr-league-head .fr-streak { font-size: 13px; }
+.fr-league-bar { height: 5px; border-radius: 3px; background: rgba(231, 228, 218, 0.12); overflow: hidden; }
+.fr-league-bar i { display: block; height: 100%; background: var(--sodium); border-radius: 3px; transition: width 0.8s ease-out; }
+.fr-league small { font-size: 12px; color: var(--ink-dim); line-height: 1.35; }
+.fr-panel .fr-promo { color: var(--sodium); font-weight: 600; font-size: 15px; }

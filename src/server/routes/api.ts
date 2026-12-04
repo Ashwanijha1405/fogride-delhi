@@ -3,7 +3,7 @@ import { reddit } from '@devvit/web/server';
 import type { ScoreRequest, ScoreResponse, ShareResponse, StartResponse, TodayResponse } from '../../shared/api';
 import { generateRide } from '../../shared/ride';
 import { postRideId } from '../core/post';
-import { getBoard, getCommunity, getGhosts, getMine, getStreak, hasAttempt, shareRun, startAttempt, submitRun } from '../core/runs';
+import { getBoard, getCommunity, getGhosts, getLeague, getMine, getStreak, hasAttempt, shareRun, startAttempt, submitRun } from '../core/runs';
 
 export const api = new Hono();
 
@@ -11,11 +11,12 @@ api.get('/today', async (c) => {
   const date = postRideId();
   const user = (await reddit.getCurrentUsername()) ?? null;
   const ride = generateRide(date);
-  const [board, mine, used, streak, ghosts, community] = await Promise.all([
+  const [board, mine, used, streak, league, ghosts, community] = await Promise.all([
     getBoard(date, user),
     user ? getMine(date, user) : null,
     user ? hasAttempt(date, user) : false,
     user ? getStreak(user) : 0,
+    user ? getLeague(user) : 0,
     getGhosts(date, user, ride),
     getCommunity(ride.date),
   ]);
@@ -27,6 +28,7 @@ api.get('/today', async (c) => {
     mine,
     board,
     streak,
+    league,
     ...ghosts,
     community,
   });

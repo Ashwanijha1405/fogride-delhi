@@ -16,6 +16,7 @@ import { saveMode, savedMode, type Mode } from './mode';
 import { createRoot } from 'react-dom/client';
 import { ghostProgress, racePosition, riderProgress, type Ghost } from '../shared/ghosts';
 import type { Board, Community, ScoreRequest, ScoreResponse, ShareResponse, Standing, StartResponse, TodayResponse } from '../shared/api';
+import { leagueFor, leagueIndex, leagueLabel, leagueProgress, type RidePoints } from '../shared/league';
 import { GATE_COUNT, type Ride, type TwistId } from '../shared/ride';
 import {
   GATE_TIME_MS,
@@ -215,7 +216,10 @@ const BoardList = ({ board }: { board: Board }) => {
     return (
       <div key={r.rank} className={`fr-row${me ? ' me' : ''}`}>
         <span>{r.rank}</span>
-        <span>{me ? 'You' : `u/${r.name}`}</span>
+        <span>
+          <i className="fr-lg" title={leagueLabel(leagueFor(r.pts))}>{leagueFor(r.pts).icon}</i>
+          {me ? 'You' : `u/${r.name}`}
+        </span>
         <span className="t">{seconds(r.ms)} s</span>
       </div>
     );
@@ -238,7 +242,45 @@ const BoardList = ({ board }: { board: Board }) => {
 };
 
 const Streak = ({ days }: { days: number }) =>
-  days > 0 ? <p className="fr-note"><span className="fr-streak">🔥 {days}-day streak</span></p> : null;
+  days > 0 ? <span className="fr-streak">🔥 {days}-day streak</span> : null;
+
+// Your league, points and the bar to the next one. On the finish card it also
+// shows what this ride earned and any promotion.
+const LeagueCard = ({
+  points,
+  streak,
+  earned,
+  before,
+}: {
+  points: number;
+  streak: number;
+  earned?: RidePoints | undefined;
+  before?: number | undefined;
+}) => {
+  const league = leagueFor(points);
+  const { next, progress, toGo } = leagueProgress(points);
+  const promoted = before !== undefined && leagueIndex(points) > leagueIndex(before);
+  return (
+    <div className={`fr-league${promoted ? ' up' : ''}`}>
+      {promoted && <p className="fr-promo">Promoted to {league.icon} {leagueLabel(league)}!</p>}
+      <div className="fr-league-head">
+        <b>
+          <span aria-hidden="true">{league.icon}</span> {leagueLabel(league)}
+        </b>
+        <Streak days={streak} />
+      </div>
+      <div className="fr-league-bar" aria-hidden="true">
+        <i style={{ width: `${Math.round(progress * 100)}%` }} />
+      </div>
+      <small>
+        {earned
+          ? `+${earned.total} league pts: ${earned.accuracy} for answers, ${earned.place} for your place, ${earned.streak} for your streak. `
+          : ''}
+        {next ? `${toGo} pts to ${next.icon} ${leagueLabel(next)}` : `${points} pts · the top league`}
+      </small>
+    </div>
+  );
+};
 
 const TWIST_ICON: Record<TwistId, string> = { 'rush-hour': '🛺', 'toll-plaza': '🚧', 'golden-sign': '🪙', kohra: '🌫️' };
 
@@ -317,7 +359,7 @@ const Start = ({ today, onStart, onHowTo }: { today: TodayResponse; onStart: () 
       {attempt === 'open' && <p className="fr-dim">Your first ride on this road counts for the leaderboard. A new road every 12 hours.</p>}
       {attempt === 'used' && !mine && <p className="fr-dim">Your ranked ride on this road was started but not finished. Practice rides don't count.</p>}
       {attempt === 'none' && <p className="fr-dim">Log in to Reddit to get on the leaderboard. You can still ride.</p>}
-      <Streak days={today.streak} />
+      {attempt !== 'none' && <LeagueCard points={today.league} streak={today.streak} />}
       <button type="button" className={`fr-btn${attempt === 'open' ? '' : ' quiet'}`} onClick={onStart}>
         {attempt === 'open' ? 'Start ranked ride' : 'Practice ride'}
       </button>
@@ -406,7 +448,7 @@ const Finish = ({
             <p className="fr-rival won">You beat your rival {ghostName(rival)} by {diff.toFixed(1)} s</p>
           ) : (
             <p className="fr-rival lost">
-              {ghostName(rival)} was {Math.max(0.1, -diff).toFixed(1)} s faster. Tomorrow.
+              {ghostName(rival)} was {Math.max(0.1, -diff).toFixed(1)} s faster. Next ride.
             </p>
           );
         })()}
@@ -416,7 +458,9 @@ const Finish = ({
       {res && !res.ranked && <p className="fr-note">Not ranked: {res.reason}.</p>}
       {res && <BoardList board={res.board} />}
       {res?.ranked && <CommunityMeter c={res.community} gained={res.mine.right} />}
-      {res?.ranked && <Streak days={res.streak} />}
+      {res?.ranked && (
+        <LeagueCard points={res.league.after} before={res.league.before} earned={res.league.earned} streak={res.streak} />
+      )}
       {res?.ranked && <ShareButton />}
       {res?.ranked && res.community.subreddit && <JoinButton subreddit={res.community.subreddit} />}
       <button type="button" className={res?.ranked ? 'fr-link' : 'fr-btn quiet'} onClick={onAgain}>
@@ -513,7 +557,7 @@ const App = () => {
   };
 
   const onScored = (res: ScoreResponse) =>
-    setToday((t) => (t ? { ...t, board: res.board, ...(res.ranked ? { mine: res.mine, streak: res.streak } : {}) } : t));
+    setToday((t) => (t ? { ...t, board: res.board, ...(res.ranked ? { mine: res.mine, streak: res.streak, league: res.league.after } : {}) } : t));
 
   return (
     <div className={`fr grain ${mode}`}>
