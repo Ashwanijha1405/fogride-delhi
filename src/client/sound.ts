@@ -1,5 +1,7 @@
-// All sound is synthesised with Web Audio: no files to load, nothing to license.
-// The context is created on the Start tap, because browsers only allow audio after a gesture.
+// Engine sounds are recorded clips (Pixabay content licence) played through Web
+// Audio; cues are synthesised. The context is created on the first tap, because
+// browsers only allow audio after a gesture.
+import { EngineVoice, type Voice } from './engineVoice';
 
 const KEY = 'fogride-sound';
 
@@ -27,7 +29,25 @@ const LOOP_LEN = 0.5707;
 const SAMPLE_GAIN = 0.55;
 const PASS_GAIN = 0.22;
 
-type Samples = { start: AudioBuffer; loop: AudioBuffer; pass: AudioBuffer };
+// The NS200 riding recording is steady from about 6.5 s to 20.5 s.
+const NS_FROM = 7;
+const NS_TO = 19;
+const LOOP_RMS = 0.2; // both engine loops are brought to the same loudness
+const SWITCH_S = 0.6; // crossfade between the two engines
+
+type Samples = { start: AudioBuffer; loop: AudioBuffer; ns200: AudioBuffer; pass: AudioBuffer };
+
+const normalise = (buf: AudioBuffer, target: number): AudioBuffer => {
+  let sum = 0;
+  for (let c = 0; c < buf.numberOfChannels; c++) for (const v of buf.getChannelData(c)) sum += v * v;
+  const rms = Math.sqrt(sum / (buf.length * buf.numberOfChannels));
+  const g = target / Math.max(rms, 1e-4);
+  for (let c = 0; c < buf.numberOfChannels; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < d.length; i++) d[i] = Math.max(-1, Math.min(1, (d[i] ?? 0) * g));
+  }
+  return buf;
+};
 
 // Copy [from, to) seconds into a new buffer, with 30 ms fades so it never clicks.
 const slice = (ctx: BaseAudioContext, src: AudioBuffer, from: number, to: number): AudioBuffer => {
@@ -99,9 +119,9 @@ const matchLength = (buf: AudioBuffer, from: number, len: number): number => {
 
 // Evens out the loudness of a loop so no swell repeats: each 60 ms window is
 // scaled toward the loop's average level, with the gain itself smoothed.
-const flatten = (buf: AudioBuffer): AudioBuffer => {
+const flatten = (buf: AudioBuffer, winS = 0.06): AudioBuffer => {
   const rate = buf.sampleRate;
-  const win = Math.floor(0.06 * rate);
+  const win = Math.floor(winS * rate);
   const n = Math.ceil(buf.length / win);
   const level = new Float32Array(n);
   for (let c = 0; c < buf.numberOfChannels; c++) {
@@ -144,7 +164,16 @@ class Sound {
   // revving, and a bike passing by. The synth below is the fallback.
   private samples: Promise<Samples | null> | null = null;
   private ready: Samples | null = null;
-  private sampled: { loop: AudioBufferSourceNode; out: GainNode; tone: BiquadFilterNode } | null = null;
+  private sampled: {
+    loop: AudioBufferSourceNode;
+    loopGain: GainNode;
+    ns: AudioBufferSourceNode;
+    nsGain: GainNode;
+    out: GainNode;
+    tone: BiquadFilterNode;
+  } | null = null;
+  private voice = new EngineVoice();
+  private switchTimer = 0;
   private lastPass = 0;
 
   private async loadSamples(): Promise<Samples | null> {
@@ -152,10 +181,14 @@ class Sound {
     const get = async (name: string) =>
       ctx.decodeAudioData(await (await fetch(`audio/${name}.mp3`)).arrayBuffer());
     try {
-      const [engine, pass] = await Promise.all([get('bike-350'), get('bike-pass')]);
+      const [engine, ns200, pass] = await Promise.all([get('bike-350'), get('bike-ns200'), get('bike-pass')]);
       const ready = {
         start: slice(ctx, engine, 0, START_END),
-        loop: flatten(loopOf(ctx, engine, LOOP_FROM - 0.012, LOOP_FROM + matchLength(engine, LOOP_FROM, LOOP_LEN), 0.012)),
+        loop: normalise(
+          flatten(loopOf(ctx, engine, LOOP_FROM - 0.012, LOOP_FROM + matchLength(engine, LOOP_FROM, LOOP_LEN), 0.012)),
+          LOOP_RMS
+        ),
+        ns200: normalise(flatten(loopOf(ctx, ns200, NS_FROM, NS_TO, 0.8), 0.4), LOOP_RMS),
         pass: slice(ctx, pass, 1.4, 5.2),
       };
       this.ready = ready;
@@ -296,9 +329,46 @@ class Sound {
     loopGain.gain.linearRampToValueAtTime(1, handover + 0.25);
     loop.connect(loopGain).connect(tone);
     loop.start(handover);
-    this.sampled = { loop, out, tone };
+
+    // the NS200 runs silently alongside, ready to take over
+    const ns = ctx.createBufferSource();
+    ns.buffer = smp.ns200;
+    ns.loop = true;
+    const nsGain = ctx.createGain();
+    nsGain.gain.value = 0;
+    ns.connect(nsGain).connect(tone);
+    ns.start(handover);
+    this.sampled = { loop, loopGain, ns, nsGain, out, tone };
+    if (this.voice.voice === 'ns200') this.crossfade('ns200', ctx.currentTime);
     this.speed(this.pendingKmh);
     this.airOn();
+  }
+
+  // Crossfade to the other engine, starting at `at` on the audio clock, from
+  // wherever the gains are now, so a switch mid-fade never jumps.
+  private crossfade(to: Voice, at: number) {
+    const s = this.sampled;
+    if (!s) return;
+    const [up, down] = to === 'ns200' ? [s.nsGain, s.loopGain] : [s.loopGain, s.nsGain];
+    for (const [g, target] of [[up, 1], [down, 0]] as const) {
+      const p = g.gain;
+      if (typeof p.cancelAndHoldAtTime === 'function') p.cancelAndHoldAtTime(at);
+      else {
+        p.cancelScheduledValues(at);
+        p.setValueAtTime(p.value, at);
+      }
+      p.setTargetAtTime(target, at, SWITCH_S / 3);
+    }
+  }
+
+  private switchTo(to: Voice, at: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    window.clearTimeout(this.switchTimer);
+    const wait = at - ctx.currentTime;
+    if (wait > 0.05) {
+      this.switchTimer = window.setTimeout(() => this.crossfade(to, this.ctx!.currentTime), wait * 1000);
+    } else this.crossfade(to, ctx.currentTime);
   }
 
   // A breath of cold air under the engine, rising with speed.
@@ -406,6 +476,8 @@ class Sound {
     if (this.sampled) {
       // slow glides, so the note holds steady while speed moves with each answer
       this.sampled.loop.playbackRate.setTargetAtTime(k < 0 ? 0.82 : 0.95 + 0.3 * k, t, 1.6);
+      // the NS200 was recorded already riding: only a gentle lift with speed
+      this.sampled.ns.playbackRate.setTargetAtTime(k < 0 ? 0.9 : 0.94 + 0.16 * k, t, 1.6);
       this.sampled.tone.frequency.setTargetAtTime(k < 0 ? 1800 : 2400 + 1200 * k, t, 1.6);
       this.sampled.out.gain.setTargetAtTime(k < 0 ? SAMPLE_GAIN * 0.8 : SAMPLE_GAIN, t, 0.6);
       return;
@@ -422,13 +494,28 @@ class Sound {
   }
 
   startRide(kmh: number) {
+    this.voice.reset();
+    if (this.ctx) this.switchTo('enfield', this.ctx.currentTime);
     this.engineOn();
     this.speed(kmh);
   }
 
-  // The ride is over: the bike settles back to idle.
+  // The ride is over: the bike settles back to idle on the Enfield.
   endRide() {
+    this.voice.reset();
+    if (this.ctx) this.switchTo('enfield', this.ctx.currentTime);
     this.speed(0);
+  }
+
+  // Right answers settle the bike into the NS200; a slowdown brings the Enfield back.
+  answered(ok: boolean) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (ok) {
+      const at = this.voice.right(now);
+      if (at !== null) this.switchTo('ns200', at);
+    } else if (this.voice.drop(now)) this.switchTo('enfield', now);
   }
 
   private tone(type: OscillatorType, freq: number, at: number, dur: number, vol: number, to?: number) {

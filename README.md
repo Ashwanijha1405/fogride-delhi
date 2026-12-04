@@ -23,3 +23,6 @@ Two rides a day are posted automatically: the morning ride at 00:30 UTC (6:00 AM
 ## Credits
 
 Engine and pass-by sounds: "350cc bike firing" and "bike passing by" by freesound_community, from Pixabay (Pixabay Content License).
+Riding sound: "NS200 bike driving" field recording by SoundQue, from Pixabay (Pixabay Content License).
+
+The ride starts on the Royal Enfield; after two right answers it settles into the NS200 riding note, and a slowdown brings the Enfield back for at least 2 s until the next right answer (`src/client/engineVoice.ts`).

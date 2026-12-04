@@ -654,6 +654,7 @@ const RideSession = ({
   const lastAt = state.last?.at;
   useEffect(() => {
     const kind = state.last?.kind;
+    if (kind) sound.answered(kind === 'right');
     if (kind === 'right') {
       if (state.goldenGate !== null && state.gate - 1 === state.goldenGate) sound.golden();
       else sound.right();
