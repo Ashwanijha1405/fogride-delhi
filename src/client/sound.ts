@@ -18,11 +18,84 @@ const ENGINE_RIDE_GAIN = 0.26;
 const IDLE_FIRING = 5.8; // thumps a second at idle
 const AIR_IDLE = 0.018;
 
+const START_END = 2.2; // the clip's first seconds: the engine catching
+const LOOP_FROM = 12.9; // a steady stretch at about 17 firings a second
+const LOOP_TO = 14.7;
+const SAMPLE_GAIN = 0.55;
+const PASS_GAIN = 0.35;
+
+type Samples = { start: AudioBuffer; loop: AudioBuffer; pass: AudioBuffer };
+
+// Copy [from, to) seconds into a new buffer, with 30 ms fades so it never clicks.
+const slice = (ctx: BaseAudioContext, src: AudioBuffer, from: number, to: number): AudioBuffer => {
+  const a = Math.floor(from * src.sampleRate);
+  const b = Math.min(src.length, Math.floor(to * src.sampleRate));
+  const out = ctx.createBuffer(src.numberOfChannels, b - a, src.sampleRate);
+  const fade = Math.floor(0.03 * src.sampleRate);
+  for (let c = 0; c < src.numberOfChannels; c++) {
+    const s = src.getChannelData(c);
+    const d = out.getChannelData(c);
+    for (let i = 0; i < d.length; i++) {
+      const edge = Math.min(1, i / fade, (d.length - 1 - i) / fade);
+      d[i] = (s[a + i] ?? 0) * edge;
+    }
+  }
+  return out;
+};
+
+// A loop that joins without a seam: its tail is cross-faded into the audio just before its head.
+const loopOf = (ctx: BaseAudioContext, src: AudioBuffer, from: number, to: number, xfade: number): AudioBuffer => {
+  const rate = src.sampleRate;
+  const a = Math.floor(from * rate);
+  const b = Math.floor(to * rate);
+  const x = Math.floor(xfade * rate);
+  const out = ctx.createBuffer(src.numberOfChannels, b - a - x, rate);
+  for (let c = 0; c < src.numberOfChannels; c++) {
+    const s = src.getChannelData(c);
+    const d = out.getChannelData(c);
+    for (let i = 0; i < d.length; i++) d[i] = s[a + x + i] ?? 0;
+    // the last x samples of the loop blend into what comes right before its first sample
+    for (let i = 0; i < x; i++) {
+      const w = i / x;
+      const tail = s[b - x + i] ?? 0;
+      const lead = s[a + i] ?? 0;
+      d[d.length - x + i] = tail * Math.cos((w * Math.PI) / 2) + lead * Math.sin((w * Math.PI) / 2);
+    }
+  }
+  return out;
+};
+
 class Sound {
   on = savedOn();
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private noise: AudioBuffer | null = null;
+
+  // Recorded clips (Pixabay content licence): a 350 cc single starting and
+  // revving, and a bike passing by. The synth below is the fallback.
+  private samples: Promise<Samples | null> | null = null;
+  private ready: Samples | null = null;
+  private sampled: { loop: AudioBufferSourceNode; out: GainNode; tone: BiquadFilterNode } | null = null;
+  private lastPass = 0;
+
+  private async loadSamples(): Promise<Samples | null> {
+    const ctx = this.ctx!;
+    const get = async (name: string) =>
+      ctx.decodeAudioData(await (await fetch(`audio/${name}.mp3`)).arrayBuffer());
+    try {
+      const [engine, pass] = await Promise.all([get('bike-350'), get('bike-pass')]);
+      const ready = {
+        start: slice(ctx, engine, 0, START_END),
+        loop: loopOf(ctx, engine, LOOP_FROM, LOOP_TO, 0.12),
+        pass: slice(ctx, pass, 1.4, 5.2),
+      };
+      this.ready = ready;
+      return ready;
+    } catch (err) {
+      console.warn('Bike sounds did not load, using the synth', err);
+      return null;
+    }
+  }
 
   // Call from a tap handler.
   unlock() {
@@ -34,6 +107,7 @@ class Sound {
       this.master.gain.value = this.on ? 1 : 0;
       this.master.connect(this.ctx.destination);
       this.noise = this.makeNoise();
+      this.samples = this.loadSamples();
       document.addEventListener('visibilitychange', () => {
         if (!this.ctx) return;
         if (document.hidden) void this.ctx.suspend();
@@ -110,6 +184,78 @@ class Sound {
   } | null = null;
 
   engineOn() {
+    if (!this.ctx || this.bike || this.sampled || this.starting) return;
+    this.starting = true;
+    void (this.samples ?? Promise.resolve(null)).then((samples) => {
+      this.starting = false;
+      if (samples) this.sampledOn(samples);
+      else this.synthOn();
+    });
+  }
+
+  private starting = false;
+  private pendingKmh = 0;
+
+  // The recorded engine: the start clip once, then a seamless loop whose speed
+  // follows the ride, softened a little as if heard through the mist.
+  private sampledOn(smp: Samples) {
+    const ctx = this.ctx!;
+    const master = this.master!;
+    const t = ctx.currentTime + 0.02;
+    const tone = ctx.createBiquadFilter();
+    tone.type = 'lowpass';
+    tone.frequency.value = 2600;
+    tone.Q.value = 0.5;
+    const out = ctx.createGain();
+    out.gain.value = SAMPLE_GAIN;
+    tone.connect(out).connect(master);
+
+    const start = ctx.createBufferSource();
+    start.buffer = smp.start;
+    const startGain = ctx.createGain();
+    start.connect(startGain).connect(tone);
+    start.start(t);
+    const handover = t + smp.start.duration - 0.25;
+    startGain.gain.setValueAtTime(1, handover);
+    startGain.gain.linearRampToValueAtTime(0, handover + 0.25);
+
+    const loop = ctx.createBufferSource();
+    loop.buffer = smp.loop;
+    loop.loop = true;
+    const loopGain = ctx.createGain();
+    loopGain.gain.setValueAtTime(0, handover);
+    loopGain.gain.linearRampToValueAtTime(1, handover + 0.25);
+    loop.connect(loopGain).connect(tone);
+    loop.start(handover);
+    this.sampled = { loop, out, tone };
+    this.speed(this.pendingKmh);
+    this.airOn();
+  }
+
+  // A breath of cold air under the engine, rising with speed.
+  private air: { gain: GainNode; filter: BiquadFilterNode } | null = null;
+  private airOn() {
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const src = this.noiseSource();
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 900;
+    filter.Q.value = 0.4;
+    const gain = ctx.createGain();
+    gain.gain.value = AIR_IDLE;
+    const breath = ctx.createOscillator();
+    const depth = ctx.createGain();
+    breath.frequency.value = 0.09;
+    depth.gain.value = AIR_IDLE * 0.5;
+    breath.connect(depth).connect(gain.gain);
+    src.connect(filter).connect(gain).connect(this.master!);
+    src.start(t);
+    breath.start(t);
+    this.air = { gain, filter };
+  }
+
+  private synthOn() {
     const ctx = this.ctx;
     const master = this.master;
     if (!ctx || !master || this.bike) return;
@@ -179,11 +325,24 @@ class Sound {
 
   // 0 = idle. During a ride 20 to 72 km/h.
   speed(kmh: number) {
+    this.pendingKmh = kmh;
     const ctx = this.ctx;
-    const bike = this.bike;
-    if (!ctx || !bike) return;
+    if (!ctx) return;
     const k = kmh <= 0 ? -1 : Math.max(0, Math.min(1, (kmh - KMH_MIN) / (KMH_MAX - KMH_MIN)));
     const t = ctx.currentTime;
+    if (this.air) {
+      this.air.gain.gain.setTargetAtTime(k < 0 ? AIR_IDLE : AIR_IDLE + 0.03 * (0.4 + k), t, 0.8);
+      this.air.filter.frequency.setTargetAtTime(k < 0 ? 900 : 1000 + 900 * k, t, 0.8);
+    }
+    if (this.sampled) {
+      // the loop was recorded at about 17 firings a second
+      this.sampled.loop.playbackRate.setTargetAtTime(k < 0 ? 0.68 : 0.86 + 0.5 * k, t, 0.5);
+      this.sampled.tone.frequency.setTargetAtTime(k < 0 ? 1800 : 2400 + 1600 * k, t, 0.5);
+      this.sampled.out.gain.setTargetAtTime(k < 0 ? SAMPLE_GAIN * 0.8 : SAMPLE_GAIN, t, 0.6);
+      return;
+    }
+    const bike = this.bike;
+    if (!bike) return;
     bike.firing = k < 0 ? IDLE_FIRING : 11 + 13 * k;
     bike.pitch = k < 0 ? 1 : 1.05 + 0.3 * k;
     bike.muffler.frequency.setTargetAtTime(k < 0 ? 320 : 380 + 320 * k, t, 0.5);
@@ -265,6 +424,19 @@ class Sound {
     if (!this.ctx || !this.master) return;
     const ctx = this.ctx;
     const t = ctx.currentTime;
+    if (this.ready) {
+      // a recorded bike going past, at most once every 2.5 s so a burst of overtakes doesn't pile up
+      if (t - this.lastPass < 2.5) return;
+      this.lastPass = t;
+      const src = ctx.createBufferSource();
+      src.buffer = this.ready.pass;
+      src.playbackRate.value = 1.15;
+      const g = ctx.createGain();
+      g.gain.value = PASS_GAIN;
+      src.connect(g).connect(this.master);
+      src.start(t);
+      return;
+    }
     const src = this.noiseSource();
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';

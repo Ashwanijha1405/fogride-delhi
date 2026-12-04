@@ -18,3 +18,7 @@ Each day's post is one road with 15 green highway signs. Each sign holds a sum: 
 - `npm run test:unit`: unit tests
 - `npm run test:types`, `npm run lint`: checks
 - `npm run login`: log the Devvit CLI in
+
+## Credits
+
+Engine and pass-by sounds: "350cc bike firing" and "bike passing by" by freesound_community, from Pixabay (Pixabay Content License).
